@@ -2878,9 +2878,9 @@ function frame(dt) {
 }
 let last = performance.now();
 function loop(now) {
-  const dt = Math.min(.05, (now - last) / 1000); last = now;
+  requestAnimationFrame(loop);   // booked first, so one bad frame can never freeze the game
+  const dt = clamp((now - last) / 1000, 0, .05); last = now;   // the first timestamp can be slightly before `last`
   frame(dt);
-  requestAnimationFrame(loop);
 }
 requestAnimationFrame(loop);
 
