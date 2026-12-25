@@ -5,6 +5,19 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
 <meta name="theme-color" content="#1b1530">
 <title>Quitting Time</title>
+<meta name="description" content="It's 5 PM. Tap cubicles, match the shuttles, and get everyone home before the break room overflows. Free puzzle game, no download.">
+<meta property="og:title" content="Quitting Time: get everyone home">
+<meta property="og:description" content="It's 5 PM and the break room is tiny. Free puzzle game, plays in your browser.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://vpapzz.github.io/quitting-time/">
+<meta property="og:image" content="https://vpapzz.github.io/quitting-time/icons/share.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
 <style>
   html,body{margin:0;height:100%;background:#1b1530;overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none}
   canvas{display:block;margin:0 auto;cursor:pointer}
@@ -39,9 +52,9 @@ const RANKS = [[1, 'Intern'], [4, 'Associate'], [8, 'Senior Associate'], [13, 'T
 const BOOSTERS = [
   { id: 'undo',   icon: '↶',  name: 'Undo',   price: 40 },
   { id: 'coffee', icon: '☕', name: 'Coffee', price: 90 },
-  { id: 'chair',  icon: '🪑', name: '+Chair', price: 120 },
+  { id: 'chair',  icon: '🛋️', name: '+Couch', price: 150 },
 ];
-const BUSY = 172, BENCH_Y = 234, GRID_TOP = 300, GRID_H = 366, BOOST_Y = 712, MAX_CHAIRS = 9;
+const BUSY = 172, BENCH_Y = 234, GRID_TOP = 300, GRID_H = 366, BOOST_Y = 712, MAX_COUCHES = 5;
 const FONT = 'system-ui,"Segoe UI",Roboto,sans-serif';
 
 function mulberry32(a) { return function () { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
@@ -68,6 +81,10 @@ const meta = {
   chest: +store.get('qt_chest') || 0,
   set: Object.assign({ music: true, vib: true, sym: false }, (() => { try { return JSON.parse(store.get('qt_set')) || {}; } catch (e) { return {}; } })()),
   missions: (() => { try { return JSON.parse(store.get('qt_tasks')) || null; } catch (e) { return null; } })() || { day: -1, list: [] },
+  hot: +store.get('qt_hot') || 0,
+  pay: (() => { try { return JSON.parse(store.get('qt_pay')) || null; } catch (e) { return null; } })() || { last: -9, day: 6 },
+  rush: (() => { try { return JSON.parse(store.get('qt_rush')) || null; } catch (e) { return null; } })() || { best: 0, runs: 0 },
+  hq: (() => { try { return JSON.parse(store.get('qt_hq')) || null; } catch (e) { return null; } })() || [],
 };
 const totalStars = () => Object.values(meta.stars).reduce((a, b) => a + b, 0);
 const CHEST_EVERY = 20;
@@ -79,7 +96,26 @@ function saveMeta() {
   store.set('qt_daily', JSON.stringify(meta.daily));
   store.set('qt_stars', JSON.stringify(meta.stars)); store.set('qt_seen', JSON.stringify(meta.seen)); store.set('qt_chest', meta.chest);
   store.set('qt_set', JSON.stringify(meta.set)); store.set('qt_tasks', JSON.stringify(meta.missions));
+  store.set('qt_hot', meta.hot); store.set('qt_pay', JSON.stringify(meta.pay)); store.set('qt_hq', JSON.stringify(meta.hq));
+  store.set('qt_rush', JSON.stringify(meta.rush));
 }
+
+// HQ upgrades: build them on the street outside the tower. Each one has a small, permanent perk.
+const HQ = [
+  { id: 'bikes', name: 'Bike Rack',   price: 150,  perk: '+1 free Undo every Payday' },
+  { id: 'truck', name: 'Food Truck',  price: 300,  perk: '+$5 for every shift you clear' },
+  { id: 'cart',  name: 'Coffee Cart', price: 500,  perk: 'Free Coffee on every Review' },
+  { id: 'fount', name: 'Fountain',    price: 700,  perk: 'Star chests pay double cash' },
+  { id: 'neon',  name: 'Neon Sign',   price: 900,  perk: 'Daily Shift pays +50%' },
+  { id: 'heli',  name: 'Helipad',     price: 1500, perk: 'A loss only halves your Hot Streak' },
+];
+const hasHQ = id => meta.hq.includes(id);
+// Hot Streak: clear new shifts in a row and the next one starts with perks. Lose (or quit) and it resets.
+const HOT_PERKS = ['', '+1 couch', '+1 couch · free Coffee', '+1 couch · free Coffee · free Undo'];
+const hotTier = (n = meta.hot) => n >= 5 ? 3 : n >= 3 ? 2 : n >= 1 ? 1 : 0;
+const hotNext = (n = meta.hot) => n < 1 ? 1 : n < 3 ? 3 : n < 5 ? 5 : 0;
+// Payday: a reward for showing up each day. Day 7 is the big one; skip a day and it starts over.
+const PAYDAY = [{ c: 30 }, { c: 20, undo: 1 }, { c: 50 }, { coffee: 2 }, { c: 75 }, { chair: 1 }, { c: 150, undo: 1, coffee: 1, chair: 1 }];
 
 // Worker looks: accessories on top of the route-colored outfit, so color matching never changes.
 const WORKER_SKINS = [
@@ -229,10 +265,22 @@ function sim(order, seq, B) {
 
 // Late-game difficulty knobs, in one place so they are easy to tune.
 //  L20+: locked "meeting" cubicles   L25+: 6-wide boards   L30+: shuttle queue partly hidden
-//  L40+: only 4 chairs                L50+: only the shuttle at the stop is visible
+//  L16+: fed-up teams on a countdown   L40+: only 2 couches   L50+: only the shuttle at the stop is visible
 //  6-crowds and mystery cubicles keep ramping until L50; shuffling keeps ramping forever.
 const fogFrom = L => L >= 50 ? 1 : L >= 30 ? 2 : 99;
 const isBoss = L => L >= 10 && L % 10 === 0;
+// Workers always move in teams of 3, so the break room is measured in couches: one couch = one team.
+const COUCHES = 3;
+// How hard each shift is scrambled. Picked by playing every shift thousands of times with bots (tools/tune.js),
+// so difficulty climbs steadily instead of jumping around. Two digits per shift: strength, then which scramble.
+// Re-run the tuner if you change anything in genLevel, or these numbers stop meaning anything.
+const TUNE = '90909095929390704983898052605297708676719890847486777479872827560376923768288997010824411128548i3k2b2l372m8p361c6900215229162v15104032085b290858072k144x530t3q2414024h1b2616449e230887223418240h2917002422233n42382433478581262p061z2349856c8u8p8c291118483h30053l7b055028189106162y7h79263526860748058216869430020e89221k3m1g8b364507310i298n532v1f36011b2l35171n351008311g29800733102e6f2017446j517u3l44382j2708862f294y680l349l8108272f0h212t6b244q071i80334322001p459006172426696535180125072f622203020982236i82244v5y0v2729100h2k0840682038001i25523v4t061m8i68559q23390550642612322a21086l44381f4h151a1v115k948d12';
+const TUNE_DAILY = '359756369994329655607960406298847h75298091688i9a30856492189u76948950409471157053539499838598714364419556503854895866707492678490638068757540769201939234443477968385856027508471';
+const REROLL = new Set([79,87,90,99,104,105,109,114,116,136,152,154,161,167,169,172,175,196,202,203,209,216,224,237,241,254,259,267,270,272,287,294,295,299]);   // boards no scramble could make fair, so they are dealt again
+const SCRAMBLE = [0, 0, 0, .05, .12, .25, .45, .8, 1.4, 2.4];
+const TUNNEL = [6, 4, 2.6, 2, 1.6, 1.4, 1.2, 1.1, 1, 1];   // higher = the known solution stays near the exit instead of digging
+const tuneAt = (t, i) => i >= 0 && t.length > i * 2 + 1 ? [+t[i * 2], parseInt(t[i * 2 + 1], 36)] : [3, 0];
+const tuneOf = L => { const n = TUNE.length / 2; return tuneAt(TUNE, L <= n ? L - 1 : n - 50 + (L - n - 1) % 50); };
 
 // Where is this cubicle's carpool partner? (same link id, different cell)
 function partnerIn(g, h) {
@@ -241,12 +289,12 @@ function partnerIn(g, h) {
   return null;
 }
 
-function genLevel(L, seed, boss = isBoss(L)) {
-  const rnd = mulberry32(seed == null ? L * 7919 + 17 : seed);
+function genLevel(L, seed, tune = tuneOf(L)) {
+  const base = seed == null ? L * 7919 + 17 + (REROLL.has(L) ? 500009 : 0) : seed, rnd = mulberry32(base), ornd = mulberry32(base * 13 + tune[1] * 977 + 5);
   const cols = Math.min(L >= 25 ? 6 : 5, 3 + Math.floor(L / 4));
   const rows = Math.min(7, 3 + Math.floor(L / 3));
   const ncol = Math.min(PAL.length, 2 + Math.floor((L + 2) / 3));
-  const B = L <= 5 ? 7 : L <= 14 ? 6 : L < 40 ? 5 : 4;
+  const B = COUCHES * 3;
   const late = Math.max(0, Math.min(30, L - 20)) * .005;
   const big = Math.min(.3, L * .025) + late;
   const mys = (L >= 5 ? Math.min(.3, (L - 4) * .04) : 0) + late;
@@ -260,7 +308,7 @@ function genLevel(L, seed, boss = isBoss(L)) {
   }
   // Carpools (L8+): two neighbouring cubicles linked together. Tapping either one sends BOTH
   // teams out at once, so you have to time it for when both colors can be handled.
-  const prnd = mulberry32((seed == null ? L * 7919 + 17 : seed) + 4242);
+  const prnd = mulberry32(base + 4242);
   const poolP = L >= 8 ? Math.min(.24, .12 + (L - 8) * .004) : 0;
   if (poolP) {
     const cells = [];
@@ -284,7 +332,7 @@ function genLevel(L, seed, boss = isBoss(L)) {
       const acc = access(tmp, rows, cols); const list = [];
       for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) if (tmp[r][c] && acc[r][c]) list.push([r, c]);
       if (!list.length) break;
-      const [r, c] = list[Math.floor(rnd() * list.length)], h = tmp[r][c];
+      const [r, c] = list[Math.floor(Math.pow(ornd(), TUNNEL[tune[0]]) * list.length)], h = tmp[r][c];
       order.push(h); tapAt.push(taps); tmp[r][c] = null;
       const p = h.link ? partnerIn(tmp, h) : null;
       if (p) { order.push(tmp[p[0]][p[1]]); tapAt.push(taps); tmp[p[0]][p[1]] = null; }
@@ -302,16 +350,26 @@ function genLevel(L, seed, boss = isBoss(L)) {
   // Locks: a cubicle "in a meeting" opens after N total taps. N never exceeds its slot in the
   // known solution order, so the level always stays solvable.
   order.forEach((h, k) => {
-    if (tapAt[k] >= 3 && !h.link && rnd() < lockP) h.lock = Math.min(tapAt[k], 2 + Math.floor(rnd() * Math.min(12, 3 + L / 8)));
+    if (tapAt[k] >= 3 && !h.link && ornd() < lockP) h.lock = Math.min(tapAt[k], 2 + Math.floor(ornd() * Math.min(12, 3 + L / 8)));
   });
   const seq = [];
   for (const h of order) for (let k = 0; k < h.n / 3; k++) seq.push(h.color);
-  const tries = Math.round((10 + L * 12) * (boss ? 1.6 : 1)), md = 2 + Math.floor(L / 3) + (boss ? 2 : 0);
+  const tries = Math.round(seq.length * 12 * SCRAMBLE[tune[0]]), md = 2 + tune[0];
   for (let t = 0; t < tries; t++) {
-    const i = Math.floor(rnd() * seq.length), j = i + 1 + Math.floor(rnd() * md);
+    const i = Math.floor(ornd() * seq.length), j = i + 1 + Math.floor(ornd() * md);
     if (j >= seq.length || seq[i] === seq[j]) continue;
     [seq[i], seq[j]] = [seq[j], seq[i]];
     if (!sim(order, seq, B)) [seq[i], seq[j]] = [seq[j], seq[i]];
+  }
+  // Fed-up teams (L16+): they walk out on their own when the countdown ends, whether or not their shuttle is
+  // there. The countdown always outlasts the team's slot in the known solution, so the shift stays winnable.
+  if (L >= 16) {
+    const frnd = mulberry32(base + 9191), slack = L < 25 ? 4 : L < 45 ? 3 : 2;
+    const cand = order.map((h, k) => [h, tapAt[k]]).filter(([h, k]) => k >= 2 && k <= 13 && !h.link && !h.lock && !h.mystery);
+    for (let n = L < 30 ? 1 : L < 60 ? 2 : 3; n > 0 && cand.length; n--) {
+      const [h, k] = cand.splice(Math.floor(frnd() * cand.length), 1)[0];
+      h.fuse = k + slack + Math.floor(frnd() * 2);
+    }
   }
   return { grid, rows, cols, B, seq, order, pickups };
 }
@@ -339,6 +397,7 @@ const TASK_POOL = [
   { type: 'wins3',    min: 1, text: n => `Get 3 stars on ${n} shift${n > 1 ? 's' : ''}`, targets: [1, 2, 3], rewards: [30, 50, 75] },
   { type: 'clean',    min: 3, text: n => `Win ${n} shift${n > 1 ? 's' : ''} without boosters`, targets: [1, 2], rewards: [30, 55] },
   { type: 'carpools', min: 9, text: n => `Send ${n} carpools home`,       targets: [3, 6],         rewards: [30, 50] },
+  { type: 'rush',     min: 6, text: n => `Get ${n} home in one Rush Hour`,      targets: [60, 90, 120],      rewards: [30, 45, 65] },
   { type: 'pickups',  min: 5, text: n => `Grab ${n} cash bags or coffees`,       targets: [2, 4],         rewards: [30, 50] },
 ];
 function ensureMissions() {
@@ -366,14 +425,32 @@ function missionMax(type, v) {
 const taskText = m => (TASK_POOL.find(t => t.type === m.type) || TASK_POOL[0]).text(m.target);
 const tasksClaimable = () => { ensureMissions(); return meta.missions.list.filter(m => m.done && !m.claimed).length; };
 const dayIndex = () => { const d = new Date(); return Math.floor((d.getTime() - d.getTimezoneOffset() * 60000) / 86400000); };
-const dailyLevel = day => 14 + (day * 7) % 22;   // rotates between shift-14 and shift-35 difficulty
+// The Daily rotates through 88 tuned boards, between shift-14 and shift-35 difficulty.
+const dailyKey = day => ((day % 88) + 88) % 88, dailySeed = day => dailyKey(day) * 104729 + 7;
+const dailyLevel = day => 14 + (dailyKey(day) * 7) % 22;
+
+// Walking away from a new shift you've started (quit, restart, retry after a loss) costs the Hot Streak.
+function streakAtRisk() { return S && !S.daily && !S.rush && !S.won && !S.abandoned && S.taps > 0 && S.level === meta.level && meta.hot > 0; }
+function breakStreak() {
+  const was = meta.hot;
+  if (S) S.abandoned = true;
+  meta.hot = hasHQ('heli') ? Math.floor(meta.hot / 2) : 0;
+  store.set('qt_risk', '0'); saveMeta();
+  return was;
+}
+function checkAbandon() { return streakAtRisk() ? breakStreak() : 0; }
+function streakLostText(was) {
+  floatText(W / 2, mode === 'home' ? MAP_BOT - 60 : 150, meta.hot ? `🔥 Streak cut to ${meta.hot}` : `🔥 ${was}-win streak lost`, '#ff9a6a', 20);
+}
 
 function startLevel(L, opts = {}) {
+  const lost = checkAbandon();
+  if (opts.rush) { startRush(opts); if (lost) streakLostText(lost); return; }
   const daily = !!opts.daily;
   const day = dayIndex();
   const lvL = daily ? dailyLevel(day) : L;
   const boss = !daily && isBoss(L);
-  const lv = genLevel(lvL, daily ? day * 104729 + 7 : null, boss || daily);
+  const lv = daily ? genLevel(lvL, dailySeed(day), tuneAt(TUNE_DAILY, dailyKey(day))) : genLevel(lvL);
   S = {
     level: L, lvL, daily, boss, opts, taps: 0, fog: fogFrom(lvL),
     grid: lv.grid, rows: lv.rows, cols: lv.cols, solution: lv.order, pickups: lv.pickups.map(p => ({ ...p })), usedBoost: false, tut: L === 1 && !daily ? 3 : 0,
@@ -381,13 +458,23 @@ function startLevel(L, opts = {}) {
     buses: lv.seq.map((c, i) => ({ color: c, route: 10 + ((i * 37 + L * 11) % 89), assigned: 0, seated: 0, seats: [null, null, null], x: 470 + i * 140, s: .7, state: 'q', vx: 0, bob: Math.random() * 6, wheel: 0 })),
     people: [], parts: [], texts: [], losing: 0, over: false, won: 0, revived: false,
     score: 0, combo: 0, lastDepart: -9, panel: null, t: 0, hint: L === 1, flash: 0, flashCol: '255,255,255',
-    shake: 0, peak: 0, undo: [], mode: null, banner: boss || daily ? 2.2 : 1.5, btnShake: [0, 0, 0], usedUndo: 0,
+    shake: 0, stars: 3, fulls: 0, starPop: 0, touched: false, undo: [], mode: null, banner: boss || daily ? 2.2 : 1.5, btnShake: [0, 0, 0], usedUndo: 0,
   };
   S.total = lv.seq.length * 3;
   S.cell = Math.min(76, 396 / S.cols, GRID_H / S.rows);
   S.gx = (W - S.cols * S.cell) / 2;
   S.gy = GRID_TOP;
+  // starting perks: Hot Streak on a new shift, Coffee Cart on reviews
+  S.free = { undo: 0, coffee: 0 }; S.hot = 0;
+  if (!daily && L === meta.level && meta.hot > 0) {
+    S.hot = hotTier();
+    addCouch();
+    if (S.hot >= 2) S.free.coffee++;
+    if (S.hot >= 3) S.free.undo++;
+  }
+  if (boss && hasHQ('cart')) S.free.coffee++;
   refreshAccess(true);
+  if (lost) streakLostText(lost);
   if (mode === 'game') maybeTip();
 }
 
@@ -412,7 +499,12 @@ function refreshAccess(silent) {
 }
 
 const cellCenter = (r, c) => [S.gx + c * S.cell + S.cell / 2, S.gy + r * S.cell + S.cell / 2];
-const benchX = i => W / 2 - (S.bench.length - 1) * 21 + i * 42;
+// The break room is a row of couches, three seats each.
+const couches = () => S.bench.length / 3;
+const couchW = () => Math.min(98, (W - 20) / couches());
+const couchX = g => W / 2 + (g - (couches() - 1) / 2) * couchW();
+const benchX = i => couchX(Math.floor(i / 3)) + (i % 3 - 1) * couchW() * .27;
+const addCouch = () => { S.bench.push(null, null, null); };
 const logicalFront = () => S.buses.find(b => b.assigned < 3);
 const boostX = i => W / 2 + (i - 1) * 112;
 
@@ -421,13 +513,20 @@ function mkPerson(color, x, y) {
     phase: rand(0, 6), spd: rand(440, 520), arrived: false, moving: false, hop: 0, dir: 1, fly: false };
 }
 
-function trackPeak() { const used = S.bench.filter(Boolean).length; S.peak = Math.max(S.peak, used / S.bench.length); }
+// Stars: never fill the break room = 3, fill it up to 3 times = 2, more than that = 1.
+const starsFor = fulls => fulls === 0 ? 3 : fulls <= 3 ? 2 : 1;
+function trackPeak() {
+  S.touched = true;
+  if (S.bench.includes(null)) return;
+  const st = starsFor(++S.fulls);
+  if (st < S.stars) { S.stars = st; S.starPop = 1; }
+}
 
 function assignDest(p) {
   const f = logicalFront();
   if (f && f.color === p.color) {
     p.dest = { bus: f, seat: f.assigned++ };
-    if (f.assigned === 3) resolveBench();
+    if (f.assigned === 3) { teamHome(); resolveBench(); }
     return;
   }
   const slot = S.bench.indexOf(null);
@@ -443,7 +542,7 @@ function resolveBench() {
       const p = S.bench[i];
       if (p && p.color === f.color) { S.bench[i] = null; p.dest = { bus: f, seat: f.assigned++ }; p.arrived = false; p.path = []; p.delay = rand(0, .08); p.hop = .6; }
     }
-    if (f.assigned === 3) continue;
+    if (f.assigned === 3) { teamHome(); continue; }
     return;
   }
 }
@@ -473,14 +572,14 @@ function snapshot() {
     grid: S.grid.map(r => r.map(h => h && { ...h, shake: 0, reveal: 0 })),
     buses: S.buses.map(b => b.assigned),
     bench: S.bench.map(p => p && { color: p.color, skin: p.skin, hair: p.hair, bag: p.bag }),
-    score: S.score, peak: S.peak, taps: S.taps,
+    score: S.score, stars: S.stars, fulls: S.fulls, touched: S.touched, taps: S.taps,
   });
   if (S.undo.length > 15) S.undo.shift();
 }
 
 function doUndo() {
   const s = S.undo.pop();
-  S.grid = s.grid; S.score = s.score; S.peak = s.peak; S.taps = s.taps;
+  S.grid = s.grid; S.score = s.score; S.stars = s.stars; S.fulls = s.fulls; S.touched = s.touched; S.taps = s.taps;
   S.buses.forEach((b, i) => {
     const a = s.buses[i];
     b.assigned = a; b.seated = a;
@@ -505,12 +604,13 @@ function doUndo() {
 }
 
 // ---------- Actions ----------
-function launch(r, c, viaCoffee) {
-  snapshot();
+function launch(r, c, viaCoffee, fedUp) {
+  if (!S.rush && !fedUp) snapshot();
+  const fly = viaCoffee || (fedUp && !S.acc[r][c]);   // boxed in and furious: over the cubicle walls
   const h = S.grid[r][c]; S.grid[r][c] = null; S.hint = false; if (S.tut > 0) S.tut--;
   const [cx, cy] = cellCenter(r, c);
   let pts;
-  if (viaCoffee) pts = [[cx, S.gy - 16]];
+  if (fly) pts = [[cx, S.gy - 16]];
   else {
     pts = findPath(r, c).map(([rr, cc]) => cellCenter(rr, cc));
     const ex = pts.length ? pts[pts.length - 1][0] : cx;
@@ -521,7 +621,7 @@ function launch(r, c, viaCoffee) {
     for (let k = 0; k < team.n; k++) {
       const p = mkPerson(team.color, sx + rand(-8, 8), sy + rand(-4, 8));
       p.path = route.map(([a, b]) => [a + rand(-9, 9), b + rand(-6, 6)]);
-      p.delay = d0 + k * .045; p.fly = !!viaCoffee; p.hop = 1;
+      p.delay = d0 + k * .045; p.fly = !!fly; p.hop = 1;
       S.people.push(p); crowd.push(p); assignDest(p);
     }
   };
@@ -541,13 +641,15 @@ function launch(r, c, viaCoffee) {
     S.shake = Math.max(S.shake, 5); missionAdd('carpools', 1);
   }
   if (viaCoffee) { burst(cx, cy, '#8b5a2b', 14, 160); floatText(cx, cy - 20, '☕ Caffeinated!', '#ffd9a8', 16); sfx.coffee(); }
+  if (fedUp) { burst(cx, cy, '#ff4b5c', 18, 220); ring(cx, cy, '#ff4b5c'); floatText(cx, cy - 26, '😤 Had enough!', '#ff9aa4', 17); tone(200, .25, 'sawtooth', .07, 1.8); S.shake = Math.max(S.shake, 5); }
   sfx.pop(); buzz(12); S.shake = Math.max(S.shake, 2);
-  if (Math.random() < .45) { const p = pick(crowd); S.texts.push({ follow: p, txt: pick(PHR), t: 1.8, max: 1.8, bubble: true }); }
-  afterTap();
+  if (Math.random() < (S.rush ? .15 : .45)) { const p = pick(crowd); S.texts.push({ follow: p, txt: pick(PHR), t: 1.8, max: 1.8, bubble: true }); }
+  if (S.rush) { S.taps++; rushShift(c); } else if (!fedUp) afterTap();
 }
 
 function afterTap() {
   S.taps++;
+  if (S.taps === 1 && streakAtRisk()) store.set('qt_risk', '1');   // closing the tab mid-shift doesn't dodge the streak
   for (let rr2 = 0; rr2 < S.rows; rr2++) for (let cc = 0; cc < S.cols; cc++) {
     const o = S.grid[rr2][cc];
     if (o && o.lock && o.lock === S.taps) {
@@ -558,13 +660,19 @@ function afterTap() {
     }
   }
   refreshAccess(false);
+  for (let r = 0; r < S.rows; r++) for (let c = 0; c < S.cols; c++) {
+    const h = S.grid[r][c];
+    if (!h || !h.fuse) continue;
+    if (h.fuse <= S.taps) { launch(r, c, false, true); refreshAccess(false); }
+    else if (h.fuse - S.taps === 1) { h.shake = .3; tone(980, .07, 'square', .05); tone(980, .07, 'square', .05, 1, .12); }
+  }
 }
 const isLocked = h => h.lock && h.lock > S.taps;
 
 function revive() {
   S.revived = true; S.usedBoost = true;
   const over = S.people.filter(p => p.dest && p.dest.overflow).length;
-  for (let i = 0; i < Math.max(3, over); i++) S.bench.push(null);
+  for (let i = 0; i < Math.max(1, Math.ceil(over / 3)); i++) addCouch();
   seatOverflow();
   S.panel = null; S.over = false;
 }
@@ -579,9 +687,11 @@ function seatOverflow() {
   resolveBench();
 }
 
-function canAfford(b) { return meta.inv[b.id] > 0 || meta.coins >= b.price; }
+const freeOf = id => (S && S.free && S.free[id]) || 0;
+function canAfford(b) { return freeOf(b.id) > 0 || meta.inv[b.id] > 0 || meta.coins >= b.price; }
 function consume(i) {
   const b = BOOSTERS[i];
+  if (freeOf(b.id) > 0) { S.free[b.id]--; return true; }   // streak/HQ freebies don't count as "using boosters"
   if (canAfford(b)) S.usedBoost = true;
   if (meta.inv[b.id] > 0) { meta.inv[b.id]--; saveMeta(); return true; }
   if (meta.coins >= b.price) {
@@ -599,7 +709,7 @@ function denied(i, msg) {
 
 function useBooster(i) {
   const b = BOOSTERS[i];
-  if (S.won) return;
+  if (S.won || S.rush) return;
   if (b.id === 'undo') {
     if (!S.undo.length) return denied(i, 'Nothing to undo');
     if (consume(i)) doUndo();
@@ -609,13 +719,101 @@ function useBooster(i) {
     if (!canAfford(b)) return denied(i, `Need $${b.price}`);
     S.mode = 'coffee'; tone(500, .1, 'triangle', .1, 1.5);
   } else if (b.id === 'chair') {
-    if (S.bench.length >= MAX_CHAIRS) return denied(i, 'Room is full!');
+    if (couches() >= MAX_COUCHES) return denied(i, 'Room is full!');
     if (!consume(i)) return;
-    S.bench.push(null); sfx.chair();
-    floatText(W / 2, BENCH_Y - 40, '+1 chair', '#b6ffcf', 18);
-    burst(benchX(S.bench.length - 1), BENCH_Y, '#b6ffcf', 12, 120);
+    addCouch(); sfx.chair();
+    floatText(W / 2, BENCH_Y - 40, '+1 couch', '#b6ffcf', 18);
+    burst(couchX(couches() - 1), BENCH_Y, '#b6ffcf', 16, 140);
     if (S.losing) { seatOverflow(); if (!S.losing) { S.panel = null; S.over = false; } }
   }
+}
+
+// =====================================================================
+//  RUSH HOUR: 60 seconds, the office never empties, beat your best.
+//  Only the top row can leave; when a team goes, its column slides up and a new cubicle arrives.
+// =====================================================================
+const RUSH_TIME = 60, RUSH_PENALTY = 10, RUSH_UNLOCK = 5;
+const RUSH_MEDALS = [[90, 'Bronze', '#d08a4e'], [150, 'Silver', '#cfd6ea'], [210, 'Gold', '#ffd23f']];
+const rushMedal = n => RUSH_MEDALS.filter(m => n >= m[0]).length;   // 0 none .. 3 gold
+const rushOpen = () => meta.best >= RUSH_UNLOCK;
+function rushCubicle() {
+  const kinds = 4 + (S.rush.sent >= 60 ? 1 : 0) + (S.rush.sent >= 130 ? 1 : 0);
+  return { color: Math.floor(Math.random() * kinds), n: Math.random() < .16 ? 6 : 3, mystery: false, shake: 0, reveal: 0, oy: 0 };
+}
+function startRush(opts) {
+  const n = 5;
+  S = {
+    level: meta.level, lvL: 0, daily: false, boss: false, opts, taps: 0, fog: 99, rush: { time: RUSH_TIME, sent: 0, pop: 0, tick: 0, on: false },
+    grid: [], rows: n, cols: n, solution: [], pickups: [], usedBoost: false, tut: 0, bench: Array(COUCHES * 3).fill(null), buses: [], people: [], parts: [], texts: [],
+    losing: 0, over: false, won: 0, revived: false, score: 0, combo: 0, lastDepart: -9, panel: null, t: 0, hint: false, flash: 0, flashCol: '255,255,255',
+    shake: 0, stars: 3, fulls: 0, starPop: 0, touched: false, undo: [], mode: null, banner: 1.5, btnShake: [0, 0, 0], usedUndo: 0, free: { undo: 0, coffee: 0 }, hot: 0, total: 1,
+  };
+  S.grid = Array.from({ length: n }, () => Array.from({ length: n }, rushCubicle));
+  S.cell = GRID_H / n; S.gx = (W - n * S.cell) / 2; S.gy = GRID_TOP;
+  rushQueue(); refreshAccess(true);
+  if (mode === 'game') maybeTip();
+}
+// Keep 4 shuttles waiting. Each one is drawn from teams that are really here and not already spoken for,
+// favouring the ones near the exit, so there is always a sensible way to play.
+function rushQueue() {
+  const waiting = S.buses.filter(b => b.assigned < 3);
+  while (waiting.length < 4) {
+    const have = {}, near = {};
+    S.grid.forEach((row, r) => row.forEach(h => { if (h) { have[h.color] = (have[h.color] || 0) + h.n / 3; near[h.color] = (near[h.color] || 0) + [5, 2, 1, .4, .2][r]; } }));
+    for (const p of S.bench) if (p) { have[p.color] = (have[p.color] || 0) + 1 / 3; near[p.color] = (near[p.color] || 0) + 1.5; }
+    for (const b of waiting) have[b.color]--;
+    const opts = Object.keys(have).filter(c => have[c] > .9);
+    let k = Math.random() * opts.reduce((a, c) => a + near[c], 0), color = +opts[0];
+    for (const c of opts) { k -= near[c]; if (k <= 0) { color = +c; break; } }
+    const lastX = S.buses.length ? S.buses[S.buses.length - 1].x : 330;
+    const b = { color, route: 10 + Math.floor(Math.random() * 89), assigned: 0, seated: 0, seats: [null, null, null], x: Math.max(470, lastX + 140), s: .7, state: 'q', vx: 0, bob: Math.random() * 6, wheel: 0 };
+    S.buses.push(b); waiting.push(b);
+  }
+}
+function rushShift(c) {
+  S.rush.on = true;
+  for (let r = 0; r < S.rows - 1; r++) { S.grid[r][c] = S.grid[r + 1][c]; S.grid[r][c].oy += 1; }
+  S.grid[S.rows - 1][c] = Object.assign(rushCubicle(), { oy: 1 });
+  refreshAccess(true);
+}
+function teamHome() {
+  if (!S.rush) return;
+  const before = rushMedal(S.rush.sent);
+  S.rush.sent += 3; S.rush.pop = 1;
+  const now = rushMedal(S.rush.sent);
+  if (now > before) { floatText(W / 2, 285, `${RUSH_MEDALS[now - 1][1].toUpperCase()}!`, RUSH_MEDALS[now - 1][2], 30); sfx.star(now - 1); }
+  if (meta.rush.best && S.rush.sent > meta.rush.best && !S.rush.beat) { S.rush.beat = true; floatText(W / 2, 330, 'NEW BEST!', '#7dffb0', 30); sfx.win(); confetti(W / 2, 330, 40); }
+  rushQueue();
+}
+function rushUpdate(dt) {
+  const Q = S.rush;
+  if (Q.pop > 0) Q.pop = Math.max(0, Q.pop - dt * 5);
+  S.buses = S.buses.filter(b => b.state !== 'gone');
+  if (S.losing && S.t - S.losing > .55) {   // overflow: the fire marshal clears the room and costs you time
+    S.losing = 0; Q.time = Math.max(0, Q.time - RUSH_PENALTY);
+    for (const p of S.people) if (p.dest.slot !== undefined || p.dest.overflow) { p.dest = { exit: p.x < W / 2 ? -40 : W + 40 }; p.arrived = false; p.path = []; }
+    S.bench = S.bench.map(() => null);
+    S.buses = S.buses.filter(b => b.assigned > 0); rushQueue();   // call new shuttles for whoever is left
+    sfx.lose(); buzz([40, 60, 40]); S.shake = 9; S.flash = .5; S.flashCol = '255,70,90'; S.combo = 0;
+    floatText(W / 2, 285, `OVERFLOW  -${RUSH_PENALTY}s`, '#ff8a95', 28);
+  }
+  if (Q.on && !S.over) {
+    Q.time -= dt;
+    const sec = Math.ceil(Q.time);
+    if (sec <= 10 && sec !== Q.tick && sec > 0) { Q.tick = sec; tone(sec <= 3 ? 1100 : 820, .08, 'square', .05); }
+    if (Q.time <= 0) { Q.time = 0; S.over = true; Q.end = S.t; sfx.win(); buzz(40); S.flash = .3; S.flashCol = '255,255,255'; S.banner = 0; }
+  }
+  if (S.over && !S.panel && S.t - Q.end > 1.1) endRush();
+}
+function endRush() {
+  const n = S.rush.sent, was = meta.rush.best, best = n > was, tier = rushMedal(n), pay = Math.min(40, Math.floor(n / 5)) + (best && was ? 20 : 0);
+  meta.rush = { best: Math.max(was, n), runs: meta.rush.runs + 1 };
+  missionMax('rush', n); meta.coins += pay; saveMeta();
+  if (best) confetti(W / 2, 260, 80);
+  const next = RUSH_MEDALS[tier];
+  showPanel({ title: best && was ? 'New best!' : "Time's up!", rushEnd: { n, tier, best: meta.rush.best }, coins: pay,
+    sub: tier === 3 ? 'The building is basically empty. Go home yourself.' : next ? `${next[0] - n} more for ${next[1]}.` : '',
+    btns: [{ label: 'Go again ▶', fn: () => startLevel(meta.level, { rush: true }), primary: true }, { label: '🏢 Back to the map', fn: goHome }] });
 }
 
 // ---------- Effects ----------
@@ -635,6 +833,7 @@ function floatText(x, y, txt, col, size = 20) { S.texts.push({ x, y, txt, col, s
 // ---------- Update ----------
 function destPos(p) {
   const d = p.dest;
+  if (d.exit) return [d.exit, GRID_TOP - 40];
   if (d.bus) { const b = d.bus; return [b.x + (40 + d.seat * 44) * b.s, BUSY - skinById(meta.bus).h * b.s + 22 * b.s]; }
   if (d.slot !== undefined) return [benchX(d.slot), BENCH_Y];
   return [p.ox, 268];
@@ -656,23 +855,26 @@ function update(dt) {
   if (!S.panel && S.banner > 0) S.banner -= dt;
   // Buses
   const active = S.buses.filter(b => b.state !== 'leave' && b.state !== 'gone');
+  // Fog counts only shuttles still waiting for riders: once a shuttle's 3 seats are claimed,
+  // the next one reveals right away instead of after the workers finish walking over.
+  const pending = active.filter(b => b.assigned < 3);
   for (const b of S.buses) {
     b.bob += dt * 8;
     if (b.state === 'gone') continue;
     if (b.state === 'leave') {
-      b.vx -= 1500 * dt; b.x += b.vx * dt; b.wheel += b.vx * dt / 9;
+      b.vx -= (S.rush ? 3200 : 1500) * dt; b.x += b.vx * dt; b.wheel += b.vx * dt / 9;
       if (Math.random() < .6) smoke(b.x + 170 * b.s, BUSY - 8);
       if (b.x < -260) b.state = 'gone';
       continue;
     }
     const rank = active.indexOf(b); b.rank = rank;
-    const fogged = rank >= S.fog;
+    const fogged = (b.assigned >= 3 ? 0 : pending.indexOf(b)) >= S.fog;
     if (b.fog && !fogged && b.x < W) { b.reveal = 1; tone(760, .1, 'triangle', .07, 1.4); }
     b.fog = fogged;
     if (b.reveal > 0) b.reveal = Math.max(0, b.reveal - dt * 3);
     const tx = rank === 0 ? 24 : rank === 1 ? 236 : 236 + 128 * (rank - 1);
     const ts = rank === 0 ? 1 : .7;
-    const k = Math.min(1, dt * 11);
+    const k = Math.min(1, dt * (S.rush ? 18 : 11));
     const ox = b.x;
     b.x += (tx - b.x) * k; b.s += (ts - b.s) * k;
     b.wheel += (b.x - ox) / 9;
@@ -681,15 +883,16 @@ function update(dt) {
       if (S.t - S.lastDepart < 2.6) S.combo++; else S.combo = 1;
       S.lastDepart = S.t;
       const pts = 30 * S.combo; S.score += pts;
-      floatText(b.x + 85, BUSY - 84, '+' + pts, '#fff', 22);
+      S.comboPop = 1;
       missionMax('combo', S.combo);
       if (S.combo >= 2) {
-        floatText(W / 2, 128, 'COMBO x' + S.combo + '!', PAL[(S.combo + 1) % PAL.length], 26 + Math.min(14, S.combo * 2));
-        sfx.combo(S.combo); S.flash = .2; S.flashCol = '255,255,255'; S.shake = Math.min(9, 2 + S.combo * 1.5); buzz(25);
+        sfx.combo(Math.min(S.combo, 12)); S.flash = Math.max(S.flash, .1); S.flashCol = '255,255,255'; S.shake = Math.min(5, 1 + S.combo * .6); buzz(20);
       }
-      if (S.combo >= 5 && S.combo % 5 === 0) {   // every 5-chain pays out a couple of coins on the spot
-        const c = 3; meta.coins += c; saveMeta();
-        floatText(228, 62, `+$${c}`, '#ffd23f', 16); sfx.coin(S.combo);
+      if (S.combo >= 5 && S.combo % 5 === 0) {   // milestones get the big text; everything in between lives in the combo meter
+        S.texts = S.texts.filter(t => !t.combo);
+        floatText(W / 2, 140, 'COMBO x' + S.combo + '!', PAL[(S.combo / 5 + 1) % PAL.length], 34); S.texts[S.texts.length - 1].combo = true;
+        S.flash = .25; S.shake = 7;
+        if (!S.rush) { const c = 3; meta.coins += c; saveMeta(); floatText(228, 62, `+$${c}`, '#ffd23f', 16); sfx.coin(S.combo); }
       }
       confetti(b.x + 120, BUSY - 40, 10 + Math.min(20, S.combo * 4));
     }
@@ -702,7 +905,7 @@ function update(dt) {
     const onPath = p.path.length > 0;
     const [tx, ty] = onPath ? p.path[0] : destPos(p);
     const dx = tx - p.x, dy = ty - p.y, d = Math.hypot(dx, dy);
-    const sp = p.spd * dt * (p.fly && onPath ? .8 : 1);
+    const sp = p.spd * dt * (p.fly && onPath ? .8 : 1) * (S.rush ? 1.45 : 1);
     if (d <= sp || d < .5) {
       p.x = tx; p.y = ty;
       if (onPath) { p.path.shift(); if (!p.path.length) p.fly = false; continue; }
@@ -713,7 +916,8 @@ function update(dt) {
           const b = p.dest.bus; b.seats[p.dest.seat] = { skin: p.skin, hair: p.hair, color: p.color, pop: 1 }; b.seated++; missionAdd('workers', 1);
           sfx.seat(b.seated - 1); burst(p.x, p.y, PAL[p.color], 6, 80);
           S.score += 5; S.people.splice(i, 1);
-        } else if (p.dest.slot !== undefined) { sfx.bench(); p.hop = 1; }
+        } else if (p.dest.exit) { S.people.splice(i, 1); }
+        else if (p.dest.slot !== undefined) { sfx.bench(); p.hop = 1; }
         else { sfx.nope(); }
       }
     } else {
@@ -722,7 +926,7 @@ function update(dt) {
     }
   }
   for (const b of S.buses) for (const st of b.seats) if (st && st.pop > 0) st.pop = Math.max(0, st.pop - dt * 4);
-  for (const row of S.grid) for (const h of row) if (h) { if (h.shake > 0) h.shake -= dt; if (h.reveal > 0) h.reveal -= dt * 2; }
+  for (const row of S.grid) for (const h of row) if (h) { if (h.shake > 0) h.shake -= dt; if (h.reveal > 0) h.reveal -= dt * 2; if (h.oy > 0) h.oy = Math.max(0, h.oy - dt * 8); }
   for (let i = 0; i < 3; i++) if (S.btnShake[i] > 0) S.btnShake[i] -= dt;
   for (let i = S.parts.length - 1; i >= 0; i--) {
     const q = S.parts[i]; q.life -= dt; if (q.life <= 0) { S.parts.splice(i, 1); continue; }
@@ -734,35 +938,41 @@ function update(dt) {
   for (let i = S.texts.length - 1; i >= 0; i--) { const t = S.texts[i]; t.t -= dt; if (t.t <= 0) S.texts.splice(i, 1); }
   if (S.flash > 0) S.flash -= dt;
   if (S.shake > 0) S.shake = Math.max(0, S.shake - dt * 30);
+  if (S.starPop > 0) S.starPop = Math.max(0, S.starPop - dt * 1.6);
+  if (S.comboPop > 0) S.comboPop = Math.max(0, S.comboPop - dt * 4);
+  if (S.rush) return rushUpdate(dt);
 
   // Lose
   if (S.losing && !S.panel && S.t - S.losing > 1.3) {
     S.over = true; sfx.lose(); buzz([40, 60, 40]);
     const btns = [];
-    if (S.undo.length) btns.push({ label: meta.inv.undo > 0 ? `↶ Undo last tap (${meta.inv.undo} left)` : `↶ Undo last tap ($${BOOSTERS[0].price})`, fn: () => { if (consume(0)) doUndo(); }, primary: true });
-    if (!S.revived) btns.push({ label: '🪑 Expense more chairs (free, 1×)', fn: revive, primary: !S.undo.length });
+    if (S.undo.length) btns.push({ label: freeOf('undo') ? '↶ Undo last tap (free)' : meta.inv.undo > 0 ? `↶ Undo last tap (${meta.inv.undo} left)` : `↶ Undo last tap ($${BOOSTERS[0].price})`, fn: () => { if (consume(0)) doUndo(); }, primary: true });
+    if (!S.revived) btns.push({ label: '🛋️ Add a couch (free, once)', fn: revive, primary: !S.undo.length });
     btns.push({ label: 'Retry shift', fn: () => startLevel(S.level, S.opts) });
     btns.push({ label: '🏢 Back to the map', fn: goHome });
-    showPanel({ title: 'Break room overflow!', sub: 'HR has concerns. So does the fire marshal.', btns });
+    const risk = streakAtRisk();
+    showPanel({ title: 'Break room overflow!', sub: risk ? `Save it! Your 🔥 ${meta.hot}-win Hot Streak ends if you give up now.` : 'HR has concerns. So does the fire marshal.', btns });
   }
   // Win
   if (!S.won && !S.losing && S.people.length === 0 && S.buses.every(b => b.state === 'gone') && S.grid.every(r => r.every(h => !h))) {
     S.won = S.t; sfx.win(); buzz(30); confetti(W / 2, 320, 80);
-    let stars = S.peak <= .5 ? 3 : S.peak <= .8 ? 2 : 1;
+    let stars = S.stars;
     if (S.revived) stars = Math.min(stars, 2);
     let earned = 10 + stars * 10 + Math.min(30, Math.floor(S.score / 150));
-    let promoted = false, gift = null, streak = 0, perfect = S.peak === 0;
+    let promoted = false, gift = null, streak = 0, perfect = !S.touched, hotUp = 0;
     if (perfect) earned += 25;
     if (S.daily) {
       const d = meta.daily, today = dayIndex();
       streak = d.last === today - 1 ? d.streak + 1 : d.last === today ? d.streak : 1;
       earned = 60 + Math.min(streak, 7) * 15 + stars * 10;
+      if (hasHQ('neon')) earned = Math.round(earned * 1.5);
       meta.daily = { last: today, streak, best: Math.max(d.best || 0, streak) };
       gift = pick(BOOSTERS); meta.inv[gift.id]++;
     } else {
       const firstClear = S.level >= meta.level;   // replays of old shifts pay half, no gifts/promotions
       if (S.boss) earned *= 2;
       if (firstClear) {
+        meta.hot++; hotUp = meta.hot; store.set('qt_risk', '0');
         promoted = rankOf(S.level + 1) !== rankOf(S.level);
         if (promoted) earned += 100;
         if (S.level % 3 === 0 || S.boss) { gift = pick(BOOSTERS); meta.inv[gift.id]++; }
@@ -775,13 +985,14 @@ function update(dt) {
       const prev = meta.stars[S.level] || 0;
       if (stars > prev) { meta.stars[S.level] = stars; newBest = prev > 0; }
     }
+    if (hasHQ('truck')) earned += 5;
     meta.coins += earned;
     saveMeta();
-    S.pendingWin = { stars, earned, promoted, gift, streak, perfect, newBest, replay: !S.daily && S.level < meta.level - 1 };
+    S.pendingWin = { stars, earned, promoted, gift, streak, perfect, newBest, replay: !S.daily && S.level < meta.level - 1, hot: hotUp };
   }
   if (S.won && !S.panel && S.t - S.won > .9) {
     const w = S.pendingWin;
-    let sub = w.stars === 3 ? 'Flawless. Nobody even saw the break room.' : w.stars === 2 ? 'Solid shift. Mild break room congestion.' : 'Everyone got home… eventually.';
+    let sub = w.stars === 3 ? 'Smooth. The break room never filled up.' : w.stars === 2 ? 'Solid shift. Never fill the break room for 3 stars.' : 'Everyone got home… eventually. Fill the break room less for more stars.';
     if (w.perfect) sub = 'PERFECT SHIFT! Break room untouched. +$25 bonus.';
     let extra = '';
     if (S.daily) extra = `🔥 Daily streak: ${w.streak} day${w.streak === 1 ? '' : 's'}`;
@@ -796,7 +1007,7 @@ function update(dt) {
     if (!S.daily && dailyAvailable()) btns.push({ label: '🔥 Daily Shift (bonus pay)', fn: () => startLevel(meta.level, { daily: true }) });
     btns.push({ label: 'Perks Shop', fn: openShop }, { label: '🏢 Back to the map', fn: goHome });
     showPanel({ title: S.daily ? 'Daily shift done!' : S.boss ? 'Review passed!' : 'Shift complete!', sub, stars: w.stars, coins: w.earned, extra, teaser: teaser(),
-      btns });
+      hot: w.hot, btns });
     for (let i = 0; i < w.stars; i++) sfx.star && setTimeout(() => sfx.star(i), 350 + i * 250);
   }
 }
@@ -1107,21 +1318,27 @@ function drawBus(b, by = BUSY, skinId = meta.bus) {
 }
 
 function drawBench() {
-  const n = S.bench.length, used = S.bench.filter(Boolean).length, free = n - used;
-  const danger = free <= 2 && used > 0;
-  const x0 = benchX(0) - 27, x1 = benchX(n - 1) + 27;
-  ctx.fillStyle = 'rgba(0,0,0,.25)'; rr(x0, BENCH_Y - 22, x1 - x0, 52, 16); ctx.fill();
-  ctx.fillStyle = danger ? `rgba(255,70,90,${.22 + .15 * Math.sin(S.t * (free <= 1 ? 14 : 8))})` : 'rgba(255,255,255,.08)';
-  rr(x0, BENCH_Y - 26, x1 - x0, 52, 16); ctx.fill();
-  ctx.strokeStyle = danger ? 'rgba(255,120,140,.6)' : 'rgba(255,255,255,.12)'; ctx.lineWidth = 1.5; ctx.stroke();
-  const label = free === 0 && used ? 'BREAK ROOM FULL!' : `BREAK ROOM  ${used}/${n}`;
-  txt(label, W / 2, BENCH_Y - 37, 11, danger ? '#ffb3bd' : 'rgba(255,255,255,.7)', 'center', 900);
-  for (let i = 0; i < n; i++) {
-    const x = benchX(i);
-    ctx.fillStyle = S.bench[i] ? '#8273b0' : '#5a4d85';
-    rr(x - 13, BENCH_Y + 4, 26, 8, 3); ctx.fill();
-    rr(x - 13, BENCH_Y - 10, 6, 20, 2); ctx.fill();
-    ctx.fillStyle = '#2b2343'; ctx.fillRect(x - 10, BENCH_Y + 12, 3, 9); ctx.fillRect(x + 7, BENCH_Y + 12, 3, 9);
+  const n = couches(), cw = couchW(), used = Math.ceil(S.bench.filter(Boolean).length / 3), free = n - used;
+  const x0 = couchX(0) - cw / 2 - 4, x1 = couchX(n - 1) + cw / 2 + 4, pulse = Math.sin(S.t * (free ? 7 : 13));
+  const danger = used > 0 && free <= 1;
+  ctx.fillStyle = 'rgba(0,0,0,.28)'; rr(x0, BENCH_Y - 21, x1 - x0, 52, 16); ctx.fill();
+  ctx.fillStyle = danger ? (free ? `rgba(255,150,70,${.22 + .08 * pulse})` : `rgba(255,60,85,${.32 + .16 * pulse})`) : 'rgba(255,255,255,.09)';
+  rr(x0, BENCH_Y - 25, x1 - x0, 52, 16); ctx.fill();
+  ctx.strokeStyle = danger ? (free ? 'rgba(255,170,100,.7)' : 'rgba(255,120,140,.9)') : 'rgba(255,255,255,.14)'; ctx.lineWidth = 1.5; ctx.stroke();
+  const label = !free ? 'BREAK ROOM FULL!' : free === 1 && used ? 'BREAK ROOM · 1 COUCH LEFT' : `BREAK ROOM · ${free} COUCHES FREE`;
+  ctx.font = `900 10.5px ${FONT}`; const lw = ctx.measureText(label).width + 18;
+  ctx.fillStyle = !free ? '#ff4b5c' : danger ? '#c9651f' : '#3a2f63'; rr(W / 2 - lw / 2, BENCH_Y - 34, lw, 16, 8); ctx.fill();
+  txt(label, W / 2, BENCH_Y - 25.5, 10.5, '#fff', 'center', 900);
+  if (S.hot) { drawFlame(x1 - 9, BENCH_Y - 26, .5, S.t); txt('+1', x1 - 20, BENCH_Y - 25, 10, '#ffb070', 'right', 900); }
+  for (let g = 0; g < n; g++) {   // a full couch takes on its team's color, so you can see who is waiting for what
+    const x = couchX(g), w = cw - 10, who = S.bench[g * 3] || S.bench[g * 3 + 1] || S.bench[g * 3 + 2];
+    const c = who ? lerpCol(PAL[who.color], '#1a1430', .5) : '#6c5ba6', d = who ? lerpCol(PAL[who.color], '#1a1430', .7) : '#4a3d7a';
+    ctx.fillStyle = '#231b3b'; ctx.fillRect(x - w * .4, BENCH_Y + 18, 4, 6); ctx.fillRect(x + w * .4 - 4, BENCH_Y + 18, 4, 6);
+    ctx.fillStyle = d; rr(x - w / 2 + 3, BENCH_Y - 13, w - 6, 26, 7); ctx.fill();
+    ctx.fillStyle = c; rr(x - w / 2 + 6, BENCH_Y + 5, w - 12, 13, 4); ctx.fill();
+    ctx.fillStyle = 'rgba(0,0,0,.18)'; for (const k of [-1, 1]) ctx.fillRect(x + k * w * .145 - .75, BENCH_Y + 5, 1.5, 13);
+    ctx.fillStyle = c; rr(x - w / 2, BENCH_Y - 2, 9, 21, 4); ctx.fill(); rr(x + w / 2 - 9, BENCH_Y - 2, 9, 21, 4); ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,.16)'; rr(x - w / 2 + 6, BENCH_Y - 11, w - 12, 3, 1.5); ctx.fill();
   }
 }
 
@@ -1171,8 +1388,8 @@ function drawPickup(pk) {
   ctx.globalAlpha = 1;
 }
 
-function drawHouse(r, c, h, front) {
-  const cs = S.cell, [cx, cy] = cellCenter(r, c), acc = S.acc[r][c];
+function drawHouse(r, c, h, front, tags) {
+  const cs = S.cell, [cx, cy0] = cellCenter(r, c), cy = cy0 + (h.oy || 0) * cs, acc = S.acc[r][c];
   const coffee = S.mode === 'coffee';
   const pad = cs * .07, sz = cs - pad * 2, rad = sz * .18;
   const depth = acc ? 6 : 3;
@@ -1185,6 +1402,7 @@ function drawHouse(r, c, h, front) {
   const col = acc ? base : lerpCol(base, DIM, .4);
   const big = h.n === 6 && !h.mystery;
   ctx.save(); ctx.translate(cx + sh, cy - lift); ctx.scale(sc, sc);
+  if (tags) { drawHouseTags(r, c, h, sz, acc, base, big, DIM); ctx.restore(); return; }
   if (match && !isLocked(h)) {   // soft halo behind cubicles that fit the shuttle at the stop
     const hg = ctx.createRadialGradient(0, 0, sz * .3, 0, 0, sz * .85);
     hg.addColorStop(0, base + 'aa'); hg.addColorStop(1, base + '00');
@@ -1228,14 +1446,6 @@ function drawHouse(r, c, h, front) {
     circle(dw * .26, dy + dh * .55, Math.max(1.4, sz * .03), acc ? base : 'rgba(255,255,255,.25)');
     if (meta.set.sym) drawSym(h.color, -sz * .34, sz * .32, sz * .085, acc ? '#fff' : 'rgba(255,255,255,.45)');
   }
-  if (big) {
-    const br = Math.max(11.5, sz * .23) * (acc ? 1 + .08 * Math.sin(S.t * 6 + r + c) : 1);
-    const bx = sz / 2 - br * .45, by = -sz / 2 + br * .2;
-    circle(bx, by + 2, br, 'rgba(0,0,0,.35)');
-    circle(bx, by, br, '#fff');
-    circle(bx, by, br - 2.5, acc ? shade(base, -.25) : lerpCol(base, DIM, .55));
-    otxt('6', bx, by + 1, br * 1.25, '#fff', 'rgba(20,10,40,.55)', 3);
-  }
   const locked = isLocked(h);
   if (locked) {
     // "Meeting in progress": tinted glass + padlock + taps remaining
@@ -1248,9 +1458,6 @@ function drawHouse(r, c, h, front) {
     ctx.fillStyle = '#ffd23f'; rr(-9, -4, 18, 14, 3); ctx.fill();
     circle(0, 2, 2.2, '#8a6400'); ctx.fillStyle = '#8a6400'; ctx.fillRect(-.8, 2, 1.6, 4);
     ctx.restore();
-    const n = h.lock - S.taps, pw2 = 30;
-    ctx.fillStyle = '#ffd23f'; rr(-pw2 / 2, sz * .2, pw2, 15, 7.5); ctx.fill();
-    txt(`${n} tap${n === 1 ? '' : 's'}`, 0, sz * .2 + 8, 8.5, '#3a2600', 'center', 900);
   }
   if (match && !locked) {
     ctx.strokeStyle = '#fff'; ctx.lineWidth = 3.5; ctx.globalAlpha = .65 + .35 * Math.sin(S.t * 7);
@@ -1261,6 +1468,28 @@ function drawHouse(r, c, h, front) {
     rr(-sz / 2, -sz / 2, sz, sz, rad); ctx.stroke(); ctx.setLineDash([]);
   }
   ctx.restore();
+}
+
+function drawHouseTags(r, c, h, sz, acc, base, big, DIM) {
+  if (big) {
+    const br = Math.max(11.5, sz * .22) * (acc ? 1 + .06 * Math.sin(S.t * 6 + r + c) : 1), bx = sz / 2 - br * .5, by = -sz / 2 + br * .25;
+    circle(bx, by + 2, br, 'rgba(0,0,0,.35)'); circle(bx, by, br, acc ? '#fff' : '#cfc7e6');
+    circle(bx, by, br - 2.5, acc ? shade(base, -.25) : lerpCol(base, DIM, .55));
+    otxt('6', bx, by + 1, br * 1.25, '#fff', 'rgba(20,10,40,.55)', 3);
+  }
+  const tag = (label, col, ink, y) => { ctx.font = `900 9px ${FONT}`; const w = ctx.measureText(label).width + 13; ctx.fillStyle = 'rgba(0,0,0,.35)'; rr(-w / 2, y + 2, w, 15, 7.5); ctx.fill(); ctx.fillStyle = col; rr(-w / 2, y, w, 15, 7.5); ctx.fill(); txt(label, 0, y + 8, 9, ink, 'center', 900); };
+  if (isLocked(h)) { const n = h.lock - S.taps; tag(`${n} tap${n === 1 ? '' : 's'}`, '#ffd23f', '#3a2600', sz * .2); }
+  if (h.fuse) {
+    const n = h.fuse - S.taps, hot = n <= 2, k = hot ? .5 + .5 * Math.sin(S.t * 14) : .5 + .5 * Math.sin(S.t * 4);
+    ctx.strokeStyle = `rgba(255,75,92,${.55 + .45 * k})`; ctx.lineWidth = hot ? 4 : 3; rr(-sz / 2, -sz / 2, sz, sz, sz * .18); ctx.stroke();
+    const fx = -sz / 2 + 7, fy = -sz / 2 + 5, fr = Math.max(10, sz * .19) * (hot ? 1 + k * .14 : 1);
+    circle(fx, fy + 2, fr, 'rgba(0,0,0,.35)'); circle(fx, fy, fr, '#fff'); circle(fx, fy, fr - 2, '#ff4b5c');
+    ctx.strokeStyle = '#fff'; ctx.lineWidth = fr * .17; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(fx - fr * .5, fy - fr * .36); ctx.lineTo(fx - fr * .14, fy - fr * .12); ctx.moveTo(fx + fr * .5, fy - fr * .36); ctx.lineTo(fx + fr * .14, fy - fr * .12); ctx.stroke();
+    circle(fx - fr * .3, fy + fr * .04, fr * .11, '#fff'); circle(fx + fr * .3, fy + fr * .04, fr * .11, '#fff');
+    ctx.beginPath(); ctx.arc(fx, fy + fr * .58, fr * .26, Math.PI * 1.1, Math.PI * 1.9); ctx.stroke();
+    tag(`${n} tap${n === 1 ? '' : 's'}`, '#ff4b5c', '#fff', sz * .24);
+  }
 }
 
 function drawGrid() {
@@ -1284,8 +1513,12 @@ function drawGrid() {
   }
   for (const pk of S.pickups) if (!pk.taken) drawPickup(pk);
   const front = logicalFront();
-  for (let r = 0; r < S.rows; r++) for (let c = 0; c < S.cols; c++) { const h = S.grid[r][c]; if (h) drawHouse(r, c, h, front); }
-  drawCarpools();
+  if (S.rush) { ctx.save(); ctx.beginPath(); ctx.rect(0, S.gy - 30, W, gh + 38); ctx.clip(); }
+  for (const tags of [false, true]) {
+    for (let r = 0; r < S.rows; r++) for (let c = 0; c < S.cols; c++) { const h = S.grid[r][c]; if (h) drawHouse(r, c, h, front, tags); }
+    if (!tags) drawCarpools();
+  }
+  if (S.rush) ctx.restore();
 }
 
 // A striped hitch across the shared edge of each carpool pair, with a car badge in the middle.
@@ -1329,36 +1562,75 @@ function button(x, y, w, h, label, primary, size = 16) {
   txt(label, x + w / 2, y + h / 2 + 1, size, primary ? '#3a2600' : '#fff', 'center', 850);
 }
 
+// Combo meter: one clear badge instead of stacked pop-ups.
+function drawCombo() {
+  const since = S.t - S.lastDepart;
+  if (S.combo < 2 || since >= 2.6 || S.won || S.over) return;
+  const k = 1 - since / 2.6, w = 122, h = 24, x = W - 12 - w, y = 71, p = 1 + (S.comboPop || 0) * .16;
+  ctx.save(); ctx.translate(x + w / 2, y + h / 2); ctx.scale(p, p); ctx.translate(-w / 2, -h / 2);
+  ctx.fillStyle = 'rgba(20,10,40,.78)'; rr(0, 0, w, h, h / 2); ctx.fill();
+  ctx.save(); rr(2, 2, w - 4, h - 4, h / 2 - 2); ctx.clip(); ctx.fillStyle = S.combo >= 10 ? '#ff4b8a' : '#ff7a3d'; ctx.fillRect(2, 2, (w - 4) * k, h - 4); ctx.restore();
+  drawFlame(14, h / 2 + .5, .6, S.t); otxt(`COMBO x${S.combo}`, w / 2 + 8, h / 2 + 1, 13, '#fff', 'rgba(20,10,40,.6)', 3);
+  ctx.restore();
+}
+function drawRushHUD() {
+  const Q = S.rush, low = Q.on && Q.time <= 10;
+  ctx.fillStyle = 'rgba(20,12,40,.55)'; ctx.fillRect(0, 0, W, 50);
+  otxt('RUSH HOUR', 14, 19, 18, '#7de3ff', 'rgba(20,10,40,.6)', 3, 'left');
+  txt(meta.rush.best ? `BEST ${meta.rush.best}` : 'FIRST RUN', 15, 38, 9.5, '#ffd9a8', 'left', 900);
+  const p = 1 + Q.pop * .22; ctx.save(); ctx.translate(196, 24); ctx.scale(p, p); otxt(String(Q.sent), 0, 0, 30, Q.beat ? '#7dffb0' : '#fff', 'rgba(20,10,40,.7)', 5); ctx.restore();
+  txt('HOME', 196, 43, 8.5, 'rgba(255,255,255,.7)', 'center', 900);
+  const b = low ? 1 + .07 * Math.abs(Math.sin(S.t * 8)) : 1; ctx.save(); ctx.translate(290, 26); ctx.scale(b, b);
+  ctx.fillStyle = low ? '#ff4b5c' : 'rgba(0,0,0,.4)'; rr(-36, -16, 72, 32, 16); ctx.fill(); otxt(`${Math.ceil(Q.time)}s`, 0, 1, 20, '#fff', 'rgba(20,10,40,.5)', 3); ctx.restore();
+  button(W - 46, 9, 36, 32, '', false, 17); iconMenu(W - 28, 25);
+  button(W - 88, 9, 36, 32, '', false, 14); iconHome(W - 70, 25, '#fff');
+  ctx.fillStyle = 'rgba(0,0,0,.35)'; rr(14, 54, W - 28, 7, 3.5); ctx.fill();
+  ctx.fillStyle = low ? '#ff4b5c' : '#7de3ff'; rr(14, 54, Math.max(7, (W - 28) * Q.time / RUSH_TIME), 7, 3.5); ctx.fill();
+  drawCombo();
+}
+function medalIcon(x, y, r, tier, on) {
+  const col = on ? RUSH_MEDALS[tier][2] : '#3b3160';
+  ctx.fillStyle = on ? '#ff5a5f' : '#2c2448'; ctx.beginPath(); ctx.moveTo(x - r * .7, y - r * 1.5); ctx.lineTo(x + r * .7, y - r * 1.5); ctx.lineTo(x + r * .3, y); ctx.lineTo(x - r * .3, y); ctx.fill();
+  circle(x, y + 1.5, r, 'rgba(0,0,0,.3)'); circle(x, y, r, col); circle(x, y, r * .72, on ? shade(col.startsWith('#') ? col : '#ffffff', .3) : '#463a70');
+  starShape(x, y + r * .04, r * .45, on ? shade(col, -.25) : '#3b3160');
+}
+// Where the boosters normally sit: how far you are from each medal.
+function drawRushBar() {
+  const n = S.rush.sent, max = RUSH_MEDALS[2][0], x = 44, w = W - 100, y = BOOST_Y + 14;
+  ctx.fillStyle = 'rgba(0,0,0,.3)'; rr(14, BOOST_Y - 38, W - 28, 76, 22); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,.08)'; ctx.lineWidth = 1.5; ctx.stroke();
+  ctx.fillStyle = 'rgba(0,0,0,.4)'; rr(x, y, w, 12, 6); ctx.fill();
+  ctx.fillStyle = '#7de3ff'; rr(x, y, Math.max(12, w * Math.min(1, n / max)), 12, 6); ctx.fill();
+  if (meta.rush.best && meta.rush.best < max) { const bx = x + w * meta.rush.best / max; ctx.fillStyle = '#7dffb0'; ctx.fillRect(bx - 1, y - 3, 2, 18); }
+  RUSH_MEDALS.forEach(([t], i) => { const mx = x + w * t / max; medalIcon(mx, y - 16, 11, i, n >= t); otxt(String(t), mx, y + 6.5, 10, '#fff', 'rgba(20,10,40,.85)', 3); });
+}
+
 function drawHUD() {
+  if (S.rush) return drawRushHUD();
   ctx.fillStyle = 'rgba(20,12,40,.45)'; ctx.fillRect(0, 0, W, 50);
   otxt(S.daily ? 'DAILY' : `SHIFT ${S.level}`, 14, 19, S.daily ? 18 : 19, S.daily ? '#ffb070' : S.boss ? '#ff8a95' : '#fff', 'rgba(20,10,40,.6)', 3, 'left');
   txt(S.daily ? `🔥 STREAK ${meta.daily.last === dayIndex() - 1 || meta.daily.last === dayIndex() ? meta.daily.streak : 0}` : S.boss ? '⚠ PERFORMANCE REVIEW' : rankOf(S.level).toUpperCase(), 15, 38, 9.5, '#ffd9a8', 'left', 900);
-  txt(`★ ${S.score}`, 156, 25, 16, '#fff3c4', 'center', 900);
+  for (let i = 0; i < 3; i++) {   // the stars you're on track for right now
+    const on = i < S.stars, just = i === S.stars && S.starPop > 0, q = just ? S.starPop : 0;
+    starShape(142 + i * 19, 25 + (just ? (1 - q) * 14 : 0), 8.5 + q * 5, on ? '#ffd23f' : just ? `rgba(255,75,92,${q})` : 'rgba(0,0,0,.4)', on ? '#fff6c8' : null);
+  }
   ctx.fillStyle = 'rgba(0,0,0,.35)'; rr(192, 11, 72, 28, 14); ctx.fill();
   coinIcon(208, 25, 8); txt(String(meta.coins), 221, 26, 14, '#ffd23f', 'left', 900);
   button(270, 9, 58, 32, 'SHOP', true, 12);
   if (canBuyAnything()) circle(324, 11, 5 + Math.sin(S.t * 6) * 1, '#ff5a5f');
   button(W - 46, 9, 36, 32, '', false, 17); iconMenu(W - 28, 25);
   button(W - 88, 9, 36, 32, '', false, 14); iconHome(W - 70, 25, '#fff');
-  // progress
-  const seated = S.buses.reduce((a, b) => a + b.seated, 0);
-  ctx.fillStyle = 'rgba(0,0,0,.35)'; rr(14, 54, W - 28, 7, 3.5); ctx.fill();
+  // progress, with the count written on it
+  const seated = S.buses.reduce((a, b) => a + b.seated, 0), left = S.buses.filter(b => b.state !== 'gone' && b.state !== 'leave').length;
+  ctx.fillStyle = 'rgba(20,12,40,.7)'; rr(12, 52, W - 24, 15, 7.5); ctx.fill();
   const pg = ctx.createLinearGradient(14, 0, W - 14, 0); pg.addColorStop(0, '#35d07f'); pg.addColorStop(1, '#ffd23f');
-  ctx.fillStyle = pg; rr(14, 54, Math.max(7, (W - 28) * seated / S.total), 7, 3.5); ctx.fill();
-  const left = S.buses.filter(b => b.state !== 'gone' && b.state !== 'leave').length;
-  txt(`${left} shuttle${left === 1 ? '' : 's'} left`, W - 14, 72, 10.5, 'rgba(255,255,255,.85)', 'right', 800);
-  // combo meter
-  const since = S.t - S.lastDepart;
-  if (S.combo >= 1 && since < 2.6 && !S.won) {
-    const k = 1 - since / 2.6;
-    const mx = W - 110, my = 80;
-    ctx.fillStyle = 'rgba(20,10,40,.6)'; rr(mx, my, 96, 16, 8); ctx.fill();
-    ctx.fillStyle = PAL[(S.combo + 1) % PAL.length]; rr(mx, my, 96 * k, 16, 8); ctx.fill();
-    txt(S.combo >= 2 ? `🔥 COMBO x${S.combo}` : 'Keep it going!', mx + 48, my + 8.5, 9.5, '#fff', 'center', 900);
-  }
+  ctx.fillStyle = pg; rr(14, 54, Math.max(11, (W - 28) * seated / S.total), 11, 5.5); ctx.fill();
+  otxt(`${left} shuttle${left === 1 ? '' : 's'} left`, W / 2, 60, 10, '#fff', 'rgba(20,10,40,.8)', 3);
+  drawCombo();
 }
 
 function drawBoosters() {
+  if (S.rush) return drawRushBar();
   ctx.fillStyle = 'rgba(0,0,0,.3)'; rr(14, BOOST_Y - 38, W - 28, 76, 22); ctx.fill();
   ctx.strokeStyle = 'rgba(255,255,255,.08)'; ctx.lineWidth = 1.5; ctx.stroke();
   BOOSTERS.forEach((b, i) => {
@@ -1373,10 +1645,15 @@ function drawBoosters() {
     ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, 25, 0, 7); ctx.fill();
     ctx.fillStyle = 'rgba(255,255,255,.2)'; ctx.beginPath(); ctx.ellipse(x, y - 12, 15, 7, 0, 0, 7); ctx.fill();
     if (b.id === 'undo') otxt(b.icon, x, y + 1, 26, '#fff', 'rgba(30,20,60,.5)', 3);
-    else txt(b.icon, x, y + 2, 22, '#fff');
+    else if (b.id === 'chair') {
+      ctx.fillStyle = '#c23b56'; rr(x - 12, y - 10, 24, 15, 5); ctx.fill(); ctx.fillStyle = '#ff6b7a'; rr(x - 10, y, 20, 8, 3); ctx.fill();
+      rr(x - 15, y - 4, 7, 14, 3.5); ctx.fill(); rr(x + 8, y - 4, 7, 14, 3.5); ctx.fill(); ctx.fillStyle = '#2a1d33'; ctx.fillRect(x - 12, y + 10, 3, 3); ctx.fillRect(x + 9, y + 10, 3, 3);
+      ctx.fillStyle = 'rgba(255,255,255,.35)'; ctx.fillRect(x - .7, y + 1, 1.4, 7);
+    } else txt(b.icon, x, y + 2, 22, '#fff');
     txt(active ? 'Tap a cubicle!' : b.name, x, y + 37, 10, active ? '#ffd9a8' : 'rgba(255,255,255,.8)', 'center', 900);
     const cnt = meta.inv[b.id];
-    if (cnt > 0) { circle(x + 19, y - 18, 10, '#35d07f'); txt(String(cnt), x + 19, y - 17.5, 11, '#fff', 'center', 900); }
+    if (freeOf(b.id) > 0) { ctx.fillStyle = '#ff8a3d'; rr(x + 2, y - 28, 40, 18, 9); ctx.fill(); ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5; ctx.stroke(); txt('FREE', x + 22, y - 18.5, 9.5, '#fff', 'center', 900); }
+    else if (cnt > 0) { circle(x + 19, y - 18, 10, '#35d07f'); txt(String(cnt), x + 19, y - 17.5, 11, '#fff', 'center', 900); }
     else { ctx.fillStyle = '#ffd23f'; rr(x + 4, y - 27, 36, 17, 8.5); ctx.fill(); txt(`$${b.price}`, x + 22, y - 18.3, 9, '#3a2600', 'center', 900); }
     ctx.globalAlpha = 1;
   });
@@ -1402,12 +1679,12 @@ function iconMenu(x, y) { ctx.fillStyle = '#fff'; for (let i = -1; i <= 1; i++) 
 function toggleMute() { muted = !muted; store.set('qt_mute', muted ? '1' : '0'); }
 
 function openPause() {
-  if (S.won) return;
+  if (S.won || (S.rush && S.over)) return;
   const P = {
-    pause: true, title: 'Paused', sub: 'The shuttles will wait. Probably.',
+    pause: true, title: 'Paused', sub: streakAtRisk() ? `Restarting or leaving ends your 🔥 ${meta.hot}-win Hot Streak.` : 'The shuttles will wait. Probably.',
     btns: [
       { label: 'Resume ▶', fn: () => { S.panel = null; }, primary: true },
-      { label: '⟲ Restart shift', fn: () => startLevel(S.level, S.opts) },
+      { label: S.rush ? '⟲ Restart run' : '⟲ Restart shift', fn: () => startLevel(S.level, S.opts) },
       { label: '⚙ Settings', fn: () => openSettings(P) },
       { label: '🏢 Back to the map', fn: goHome },
     ],
@@ -1424,9 +1701,40 @@ function openSettings(back, keepT) {
       { label: `🔊 Sound effects: ${onOff(!muted)}`, fn: () => { toggleMute(); re(); } },
       { label: `📳 Vibration: ${onOff(meta.set.vib)}`, fn: () => { meta.set.vib = !meta.set.vib; saveMeta(); re(); } },
       { label: `◆ Color symbols: ${onOff(meta.set.sym)}`, fn: () => { meta.set.sym = !meta.set.sym; saveMeta(); re(); } },
+      ...(installEvt ? [{ label: '📲 Install as an app', fn: () => { const e = installEvt; installEvt = null; e.prompt(); re(); } }] : []),
+      ...(mode === 'home' ? [{ label: '💾 Move my save', fn: () => openSave(P) }] : []),
       { label: 'Done', fn: () => { S.panel = back || null; if (S.panel) S.panel.t0 = S.t - 1; }, primary: true },
     ] };
   showPanel(P); if (keepT) P.t0 = S.t - 1;
+}
+
+// ---------- Moving a save between devices ----------
+const SAVE_KEYS = ['level', 'best', 'coins', 'inv', 'bus', 'owned', 'look', 'looks', 'daily', 'stars', 'seen', 'chest', 'set', 'tasks', 'hot', 'pay', 'hq', 'rush'];
+function saveCode() { saveMeta(); const o = {}; for (const k of SAVE_KEYS) o[k] = store.get('qt_' + k); return 'QT1.' + btoa(unescape(encodeURIComponent(JSON.stringify(o)))); }
+function readSaveCode(code) {   // returns the save, or null if it isn't one of ours
+  try {
+    const o = JSON.parse(decodeURIComponent(escape(atob(code.trim().replace(/^QT1\./, '')))));
+    if (!code.trim().startsWith('QT1.') || !(+o.level >= 1) || !(+o.coins >= 0)) return null;
+    for (const k of ['inv', 'owned', 'looks', 'daily', 'stars', 'seen', 'set', 'tasks', 'pay', 'hq', 'rush']) if (o[k] != null && typeof JSON.parse(o[k]) !== 'object') return null;
+    return o;
+  } catch (e) { return null; }
+}
+function openSave(back) {
+  const note = (title, sub, btns) => showPanel({ pause: true, title, sub, btns: btns || [{ label: 'OK', fn: () => openSave(back), primary: true }] });
+  note('Move my save', 'Copy a code here, then load it on your other device to carry on from the same shift.', [
+    { label: 'Copy save code', primary: true, fn: () => {
+        const code = saveCode(), done = () => note('Copied!', 'Now open the game on your other device, go to Settings, Move my save, and load it.'), manual = () => prompt('Copy this code:', code);
+        try { navigator.clipboard.writeText(code).then(done, manual); } catch (e) { manual(); }
+      } },
+    { label: 'Load a save code', fn: () => {
+        const code = prompt('Paste your save code:'); if (!code) return;
+        const o = readSaveCode(code);
+        if (!o) return note("That code didn't work", 'Make sure you copied the whole thing. It starts with QT1.');
+        note('Replace this save?', `The code holds Shift ${+o.level} with $${+o.coins}. This device is on Shift ${meta.level} with $${meta.coins}, and that would be overwritten.`, [
+          { label: `Load Shift ${+o.level}`, primary: true, fn: () => { for (const k of SAVE_KEYS) if (o[k] != null) store.set('qt_' + k, o[k]); store.set('qt_risk', '0'); location.reload(); } },
+          { label: 'Keep this one', fn: () => openSave(back) }]);
+      } },
+    { label: 'Back', fn: () => openSettings(back && back.back) }]);
 }
 
 function openTasks() { ensureMissions(); showPanel({ pause: true, tasks: true }); }
@@ -1472,7 +1780,7 @@ function drawTasks(P, el) {
 }
 function askHome() {
   if (S.won || S.taps === 0) return goHome();
-  showPanel({ pause: true, title: 'Clock out early?', sub: "You'll lose your progress on this shift.",
+  showPanel({ pause: true, title: 'Clock out early?', sub: S.rush ? "This run won't count." : streakAtRisk() ? `You'll lose this shift AND your 🔥 ${meta.hot}-win Hot Streak.` : "You'll lose your progress on this shift.",
     btns: [{ label: 'Keep playing', fn: () => { S.panel = null; }, primary: true }, { label: '🏢 Leave to the map', fn: goHome }] });
 }
 
@@ -1572,14 +1880,42 @@ function drawShop(P, el) {
   ctx.restore();
 }
 
+function drawFlame(x, y, s, T = 0) {
+  const f = 1 + Math.sin(T * 9) * .05;
+  ctx.save(); ctx.translate(x, y); ctx.scale(s, s * f);
+  const g = ctx.createLinearGradient(0, -16, 0, 12); g.addColorStop(0, '#ffd23f'); g.addColorStop(.55, '#ff8a3d'); g.addColorStop(1, '#ff4b5c');
+  ctx.fillStyle = g; ctx.beginPath();
+  ctx.moveTo(0, -17); ctx.bezierCurveTo(6, -9, 13, -4, 12, 4); ctx.bezierCurveTo(11, 11, 5, 14, 0, 14); ctx.bezierCurveTo(-5, 14, -11, 11, -12, 4);
+  ctx.bezierCurveTo(-13, -3, -7, -5, -6, -12); ctx.bezierCurveTo(-3, -8, -1, -9, 0, -17); ctx.fill();
+  ctx.fillStyle = 'rgba(255,240,170,.85)'; ctx.beginPath(); ctx.ellipse(0, 6, 5, 7, 0, 0, 7); ctx.fill();
+  ctx.restore();
+}
+// The Hot Streak strip on the win screen and level card: count, 5 pips, and what the next shift gets.
+function drawHotMeter(cx, y, n, T) {
+  const x = cx - 148, w = 296, h = 54;
+  ctx.fillStyle = 'rgba(255,120,50,.16)'; rr(x, y, w, h, 14); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,160,90,.5)'; ctx.lineWidth = 1.5; ctx.stroke();
+  drawFlame(x + 26, y + 26, 1.25, T);
+  otxt(String(n), x + 26, y + 31, 13, '#fff', 'rgba(120,30,0,.8)', 3);
+  txt(`HOT STREAK · ${n} WIN${n === 1 ? '' : 'S'}`, x + 50, y + 17, 11.5, '#ffb070', 'left', 900);
+  for (let i = 0; i < 5; i++) {
+    const px = x + 206 + i * 18, on = i < Math.min(n, 5), tierPip = i === 0 || i === 2 || i === 4;
+    circle(px, y + 16, tierPip ? 7 : 5.5, on ? '#ff8a3d' : 'rgba(0,0,0,.35)');
+    if (on) circle(px, y + 14.5, tierPip ? 3 : 2.3, '#ffd23f');
+  }
+  txt(n ? `Next shift: ${HOT_PERKS[hotTier(n)]}` : "Win your next new shift to light it up", x + 50, y + 38, 11, "#fff", "left", 750);
+}
+
 function drawPanel() {
   const P = S.panel, el = S.t - P.t0;
   ctx.fillStyle = `rgba(12,8,28,${Math.min(.75, el * 3)})`; ctx.fillRect(0, 0, W, H);
   if (P.shop) return drawShop(P, el);
   if (P.tasks) return drawTasks(P, el);
+  if (P.pay) return drawPayday(P, el);
+  if (P.hq) return drawHQ(P, el);
   const lines = wrapLines(P.sub, 290, 15);
   const hasStars = P.stars || P.starRow;
-  const ph = 78 + (hasStars ? 78 : 0) + lines.length * 21 + (P.coins ? 36 : 0) + (P.extra ? 30 : 0) + (P.teaser ? 24 : 0) + 14 + P.btns.length * 58;
+  const ph = 78 + (P.rushEnd ? 128 : 0) + (hasStars ? 78 : 0) + lines.length * 21 + (P.coins ? 36 : 0) + (P.extra ? 30 : 0) + (P.hot || P.hotAlways ? 66 : 0) + (P.teaser ? 24 : 0) + 14 + P.btns.length * 58;
   const pw = 344, px = (W - pw) / 2, py = (H - ph) / 2;
   const pop = easeBack(el * 4);
   ctx.save(); ctx.translate(W / 2, H / 2); ctx.scale(pop, pop); ctx.translate(-W / 2, -H / 2);
@@ -1590,6 +1926,13 @@ function drawPanel() {
   let y = py + 44;
   otxt(P.title, W / 2, y, P.big ? 36 : 27, '#fff', 'rgba(20,10,40,.7)', 5);
   y += 36;
+  if (P.rushEnd) {
+    const E = P.rushEnd, shown = Math.floor(E.n * clamp((el - .2) / .7, 0, 1));
+    otxt(String(shown), W / 2, y + 14, 50, '#7de3ff', 'rgba(20,10,40,.8)', 7);
+    txt(`WORKERS HOME · BEST ${E.best}`, W / 2, y + 48, 11.5, 'rgba(255,255,255,.75)', 'center', 900);
+    for (let i = 0; i < 3; i++) { const on = i < E.tier && el > .8 + i * .2, q = on ? easeBack((el - .8 - i * .2) * 4) : 1; medalIcon(W / 2 + (i - 1) * 62, y + 92, 17 * q, i, on); }
+    y += 128;
+  }
   if (hasStars) {
     for (let i = 0; i < 3; i++) {
       const t = el - .35 - i * .25, sc = t > 0 ? easeBack(t * 3.5) : 0, sx = W / 2 + (i - 1) * 62, sy = y + 30 - (i === 1 ? 8 : 0);
@@ -1607,6 +1950,7 @@ function drawPanel() {
     y += 36;
   }
   if (P.extra) { txt(P.extra, W / 2, y + 10, 13, '#ffd9a8', 'center', 900); y += 30; }
+  if (P.hot || P.hotAlways) { drawHotMeter(W / 2, y + 2, P.hot, el); y += 66; }
   if (P.teaser) {
     ctx.font = `800 12px ${FONT}`; const tw = ctx.measureText(P.teaser).width + 24;
     ctx.fillStyle = 'rgba(255,210,63,.14)'; rr(W / 2 - tw / 2, y - 4, tw, 22, 11); ctx.fill();
@@ -1633,18 +1977,24 @@ function draw() {
   if (!shopOpen) drawFx();
   drawBoosters();
   drawHUD();
+  if (S.rush && !S.rush.on && !S.panel && S.banner <= 0) otxt('Tap a cubicle to start the clock', W / 2, 284, 15, '#7de3ff', 'rgba(20,10,40,.8)', 4);
+  if (S.rush && S.over && !S.panel) otxt("TIME'S UP!", W / 2, 440, 46 + 4 * Math.sin(S.t * 8), '#fff', 'rgba(20,10,40,.9)', 8);
   if (!S.panel && S.banner > 0) {
     const bm = S.boss || S.daily ? 2.2 : 1.5;
     const k = S.banner / bm, a = clamp(Math.min(k * 4, (1 - k) * 8), 0, 1);
     ctx.globalAlpha = a;
     ctx.fillStyle = S.boss ? 'rgba(90,15,35,.85)' : S.daily ? 'rgba(90,45,10,.85)' : 'rgba(20,10,40,.75)'; ctx.fillRect(0, 385, W, 110);
-    const title = S.daily ? '🔥 DAILY SHIFT' : S.boss ? '⚠ PERFORMANCE REVIEW' : `SHIFT ${S.level}`;
+    const title = S.rush ? '⏱ RUSH HOUR' : S.daily ? '🔥 DAILY SHIFT' : S.boss ? '⚠ PERFORMANCE REVIEW' : `SHIFT ${S.level}`;
     otxt(title, W / 2 + (1 - a) * -40, 420, S.boss ? 26 : 34, '#fff', 'rgba(20,10,40,.8)', 5);
-    const sub = S.daily ? 'Same puzzle for everyone today · bonus pay' : S.boss ? `Shift ${S.level} · harder shuffle · DOUBLE PAY` : `${rankOf(S.level)} · ${S.buses.length} shuttles · ${S.bench.length} chairs`;
+    const sub = S.rush ? 'The clock starts on your first tap' : S.daily ? 'Same puzzle for everyone today · bonus pay' : S.boss ? `Shift ${S.level} · harder shuffle · DOUBLE PAY` : `${rankOf(S.level)} · ${S.buses.length} shuttles · ${couches()} couches`;
     txt(sub, W / 2, 452, 13, '#ffd9a8', 'center', 800);
     const notes = [];
+    if (S.hot) notes.push(`🔥 Hot streak perks: ${HOT_PERKS[S.hot]}`);
+    if (S.boss && hasHQ('cart')) notes.push('☕ Coffee Cart: a free Coffee for this review');
     if (S.grid.flat().some(h => h && h.lock)) notes.push('🔒 Meetings: some cubicles open after enough taps');
+    if (S.grid.flat().some(h => h && h.fuse)) notes.push('😤 Fed-up teams walk out when their countdown ends');
     if (S.fog < 99) notes.push(S.fog === 1 ? '☁ Only the shuttle at the stop is visible' : '☁ Shuttles further back are hidden');
+    if (S.rush) notes.length = 0;
     if (notes.length) txt(notes[Math.floor((1 - k) * notes.length * .999)], W / 2, 476, 11, 'rgba(255,255,255,.75)', 'center', 700);
     ctx.globalAlpha = 1;
   }
@@ -1688,27 +2038,32 @@ function drawFx() {
 // =====================================================================
 const SP = 96, MAP_TOP = 104, MAP_BOT = 632;
 const HOME = { scroll: 0, vel: 0, drag: false, rects: [] };
-const nodeX = L => W / 2 + Math.sin(L * 1.05) * 112;
+const nodeX = L => W / 2 + Math.sin(L * 1.05) * 104;
 const nodeY = L => -(L - 1) * SP + HOME.scroll;
 function clampScroll() {
-  const min = 400, max = 340 + (meta.level + 6) * SP;
+  const min = 370, max = 340 + (meta.level + 6) * SP;
   HOME.scroll = clamp(HOME.scroll, min, Math.max(min, max));
 }
 function homeCenterOn(L) { HOME.scroll = 420 + (L - 1) * SP; HOME.vel = 0; clampScroll(); }
 
 function goHome() {
+  const lost = checkAbandon();
   mode = 'home'; S.panel = null; S.parts = []; S.texts = []; S.mode = null; S.flash = 0; S.shake = 0;
   homeCenterOn(meta.level);
+  if (lost) streakLostText(lost);
+  else maybePayday();
 }
 function playLevel(L, opts) { mode = 'game'; startLevel(L, opts); }
 
 const TIPS = [
+  ['rush', () => S.rush, 'Rush Hour', 'The office never empties and only the top row can leave. Send home as many workers as you can in 60 seconds. If the break room overflows, it costs you 10 seconds.'],
+  ['couch', () => !S.rush && S.level >= 2, 'Couches', 'The break room has 3 couches, and each one holds a whole team. Never let them all fill up and you earn 3 stars.'],
+  ['fuse', () => S.grid.flat().some(h => h && h.fuse), 'Fed-up teams', 'A red countdown means that team is about to snap. When it runs out they walk out, shuttle or not. Clear them before then.'],
   ['six', () => S.grid.flat().some(h => h && h.n === 6), '6-person teams', 'Cubicles with a 6 badge release six workers: enough for two shuttles of their color.'],
   ['mystery', () => S.grid.flat().some(h => h && h.mystery), 'Mystery cubicles', 'A "?" cubicle hides its color until it has a clear path to the exit.'],
   ['review', () => S.boss, 'Performance Review', 'Every 10th shift: a nastier shuttle order, but double pay and a free booster.'],
   ['lock', () => S.grid.flat().some(h => h && h.lock), 'Meetings', 'Locked cubicles open after enough taps anywhere on the board. The gold tag counts down.'],
   ['fog2', () => S.fog === 2, 'Hidden shuttles', 'From here on you only see the next shuttle in line. Plan ahead!'],
-  ['chairs4', () => S.bench.length === 4, 'Budget cuts', 'The break room is down to 4 chairs. Every tap counts.'],
   ['fog1', () => S.fog === 1, 'Total fog', 'Only the shuttle at the stop is visible now. Trust your gut.'],
   ['carpool', () => S.grid.flat().some(h => h && h.link), 'Carpools', 'Linked cubicles ride home together. Tap either one and BOTH teams leave at once, so time it for when both colors can be handled.'],
   ['pickup', () => S.pickups.length > 0, 'Loose change', 'Cash bags and coffee sit in closed-off spots. Open a path to them and they are yours.'],
@@ -1725,7 +2080,7 @@ function levelNotes(L) {
   const n = [];
   if (isBoss(L)) n.push('⚠ Performance Review: tougher shuffle, double pay.');
   if (L >= 50) n.push('☁ Only the front shuttle is visible.'); else if (L >= 30) n.push('☁ Shuttles further back are hidden.');
-  if (L >= 40) n.push('🪑 Only 4 chairs.');
+  if (L >= 16) n.push('😤 Fed-up teams walk out when their countdown ends.');
   if (L >= 20) n.push('🔒 Meetings lock some cubicles.');
   return n;
 }
@@ -1733,6 +2088,7 @@ function openLevelCard(L) {
   const replay = L < meta.level, n = levelNotes(L);
   const sub = n.length ? n.slice(0, 2).join(' ') : replay ? 'Replay it to collect more stars.' : `${rankOf(L)} floor. Your next shift!`;
   showPanel({ pause: true, title: `Shift ${L}`, starRow: true, stars: meta.stars[L] || 0, sub,
+    hot: !replay && meta.hot ? meta.hot : 0,
     extra: replay ? (meta.stars[L] === 3 ? '⭐ All 3 stars collected!' : 'Replays pay half. New stars count toward chests.') : '',
     btns: [{ label: replay ? 'Replay ▶' : 'Play ▶', fn: () => playLevel(L), primary: true }, { label: 'Close', fn: () => { S.panel = null; } }] });
   sfx.chair();
@@ -1748,6 +2104,195 @@ function claimChest() {
   const gifts = g1.id === g2.id ? `+2 ${nm(g1)}` : `+1 ${nm(g1)} and +1 ${nm(g2)}`;
   showPanel({ pause: true, title: '⭐ Star chest!', sub: `Your stars paid off: +$75 and ${gifts}.`,
     btns: [{ label: 'Nice!', fn: () => { S.panel = null; }, primary: true }] });
+}
+
+// ---------- Payday ----------
+const payAvailable = () => meta.best >= 1 && meta.pay.last !== dayIndex();
+const payNext = () => meta.pay.last === dayIndex() - 1 ? (meta.pay.day + 1) % 7 : 0;
+const payLabel = r => [r.c ? `$${r.c}` : '', r.undo ? `${r.undo}↶` : '', r.coffee ? `${r.coffee}☕` : '', r.chair ? `${r.chair}🛋️` : ''].filter(Boolean);
+function openPayday() { showPanel({ pause: true, pay: true }); tone(700, .08, 'triangle', .1, 1.4); }
+function maybePayday() { if (payAvailable() && !HOME.payShown && !S.panel) { HOME.payShown = true; openPayday(); } }
+function claimPay() {
+  if (!payAvailable()) return;
+  const i = payNext(), r = PAYDAY[i];
+  meta.pay = { last: dayIndex(), day: i };
+  meta.coins += r.c || 0;
+  for (const k of ['undo', 'coffee', 'chair']) meta.inv[k] += r[k] || 0;
+  if (hasHQ('bikes')) meta.inv.undo++;
+  saveMeta();
+  confetti(W / 2, 300, 70); sfx.win(); S.flash = .3; S.flashCol = '255,230,150'; buzz(30);
+  floatText(W / 2, 250, i === 6 ? 'BIG PAYDAY!' : 'PAID!', '#ffd23f', 30);
+}
+function drawPayday(P, el) {
+  const pop = easeBack(el * 4);
+  ctx.save(); ctx.translate(W / 2, H / 2); ctx.scale(pop, pop); ctx.translate(-W / 2, -H / 2);
+  const px = 22, pw = W - 44, ph = 430, py = (H - ph) / 2;
+  ctx.fillStyle = 'rgba(0,0,0,.4)'; rr(px, py + 8, pw, ph, 24); ctx.fill();
+  const g = ctx.createLinearGradient(0, py, 0, py + ph); g.addColorStop(0, '#2f7a5a'); g.addColorStop(1, '#1d3f3a');
+  ctx.fillStyle = g; rr(px, py, pw, ph, 24); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,.2)'; ctx.lineWidth = 2; ctx.stroke();
+  P.rects = [];
+  otxt('PAYDAY', px + 22, py + 34, 24, '#fff', 'rgba(0,30,20,.7)', 5, 'left');
+  txt('Show up every day. Day 7 pays big.', px + 22, py + 60, 12, 'rgba(255,255,255,.75)', 'left', 700);
+  const cb = { x: px + pw - 58, y: py + 16, w: 42, h: 36, fn: () => { S.panel = null; } };
+  button(cb.x, cb.y, cb.w, cb.h, '✕', false, 18); P.rects.push(cb);
+  const avail = payAvailable(), next = avail ? payNext() : -1, upto = avail ? next - 1 : meta.pay.day;
+  const tw = (pw - 32 - 3 * 8) / 4, th = 104;
+  PAYDAY.forEach((r, i) => {
+    const big = i === 6;                                   // day 7 spans two slots
+    const y = py + 80 + (i >= 4 ? th + 10 : 0);
+    const bx = px + 16 + (i % 4) * (tw + 8);
+    const done = i <= upto, today = i === next;
+    const w = big ? tw * 2 + 8 : tw;
+    ctx.fillStyle = today ? '#ffd23f' : done ? 'rgba(53,208,127,.25)' : 'rgba(0,0,0,.28)'; rr(bx, y, w, th, 14); ctx.fill();
+    if (today) { ctx.strokeStyle = '#fff'; ctx.lineWidth = 2.5 + Math.sin(S.t * 6); ctx.stroke(); }
+    if (big && !today) { ctx.strokeStyle = '#ffd23f'; ctx.lineWidth = 2; ctx.stroke(); }
+    const ink = today ? '#3a2600' : '#fff';
+    txt(big ? 'DAY 7 ★' : `DAY ${i + 1}`, bx + w / 2, y + 16, 11, today ? '#3a2600' : big ? '#ffd23f' : 'rgba(255,255,255,.7)', 'center', 900);
+    // icon: a stack of cash or the booster
+    const lab = payLabel(r);
+    if (r.c) { const o = bx + w / 2 - (lab.length > 1 ? 14 : 0) - (r.c >= 75 ? 6 : 0); coinIcon(o, y + 47, 13); if (r.c >= 75) coinIcon(o + 13, y + 39, 12); }
+    else { circle(bx + w / 2, y + 45, 17, today ? 'rgba(255,255,255,.5)' : 'rgba(255,255,255,.15)'); txt(r.coffee ? '☕' : r.chair ? '🛋️' : '↶', bx + w / 2, y + 46, 18, ink); }
+    if (r.c && lab.length > 1) { circle(bx + w / 2 + 20, y + 47, 12, today ? 'rgba(255,255,255,.5)' : 'rgba(255,255,255,.15)'); txt(r.undo && !r.coffee ? '↶' : '🎁', bx + w / 2 + 20, y + 48, 13, ink); }
+    const label = lab.length > 2 ? `$${r.c} + all 3` : lab.join(' + ');
+    txt(label, bx + w / 2, y + 80, 11.5, ink, 'center', 900);
+    if (done) { circle(bx + w - 14, y + 14, 10, '#35d07f'); txt('✓', bx + w - 14, y + 15, 12, '#fff', 'center', 900); }
+  });
+  const by = py + 80 + 2 * th + 24;
+  if (hasHQ('bikes')) txt('🚲 Bike Rack bonus: +1 Undo on every Payday', W / 2, by + 6, 11.5, '#b6ffcf', 'center', 800);
+  if (avail) {
+    const r = { x: px + 30, y: by + 26, w: pw - 60, h: 52, fn: () => { claimPay(); } };
+    const s = 1 + Math.sin(S.t * 5) * .03;
+    ctx.save(); ctx.translate(W / 2, r.y + r.h / 2); ctx.scale(s, s); ctx.translate(-W / 2, -(r.y + r.h / 2));
+    button(r.x, r.y, r.w, r.h, `Collect Day ${next + 1} pay ▶`, true, 18); ctx.restore();
+    P.rects.push(r);
+    if (meta.pay.last >= 0 && meta.pay.last < dayIndex() - 1 && meta.pay.day > 0) txt('You missed a day, so the week started over.', W / 2, by + 98, 11, '#ffb3a0', 'center', 700);
+  } else {
+    const now = new Date(), mins = 24 * 60 - (now.getHours() * 60 + now.getMinutes());
+    ctx.fillStyle = 'rgba(0,0,0,.3)'; rr(px + 30, by + 26, pw - 60, 52, 26); ctx.fill();
+    txt(`✓ Paid today · next payday in ${Math.floor(mins / 60)}h ${mins % 60}m`, W / 2, by + 52, 13, '#b6ffcf', 'center', 900);
+  }
+  ctx.restore();
+}
+
+// ---------- HQ upgrades ----------
+function openHQ() { showPanel({ pause: true, hq: true }); tone(700, .08, 'triangle', .1, 1.4); }
+const canBuildAnything = () => HQ.some(u => !hasHQ(u.id) && meta.coins >= u.price);
+function buildHQ(u) {
+  if (hasHQ(u.id)) return;
+  if (meta.coins < u.price) { S.panel.deny = { id: u.id, t: S.t }; sfx.nope(); return; }
+  meta.coins -= u.price; meta.hq.push(u.id); saveMeta();
+  sfx.win(); S.flash = .3; S.flashCol = '255,230,150'; buzz(30);
+  // close the panel and pan down to the street so you see it go up
+  S.panel = null; HOME.target = 370; HOME.vel = 0;
+  confetti(W / 2, 220, 70);
+  floatText(W / 2, 260, `${u.name} built!`, '#ffd23f', 26);
+  HOME.built = { id: u.id, t: S.t };
+}
+// Small icon versions of each upgrade, also used (bigger) on the street outside the tower.
+function drawHQIcon(id, x, y, s, T) {
+  ctx.save(); ctx.translate(x, y); ctx.scale(s, s);
+  if (id === 'bikes') {
+    ctx.strokeStyle = '#9aa3c7'; ctx.lineWidth = 2.5; ctx.beginPath(); ctx.moveTo(-26, 0); ctx.lineTo(26, 0); ctx.stroke();
+    [[-14, '#ff5a5f'], [12, '#3fa7ff']].forEach(([bx, col]) => {
+      ctx.strokeStyle = '#2a2342'; ctx.lineWidth = 2.2;
+      ctx.beginPath(); ctx.arc(bx - 8, -7, 6, 0, 7); ctx.stroke(); ctx.beginPath(); ctx.arc(bx + 8, -7, 6, 0, 7); ctx.stroke();
+      ctx.strokeStyle = col; ctx.lineWidth = 2.5; ctx.beginPath(); ctx.moveTo(bx - 8, -7); ctx.lineTo(bx - 1, -16); ctx.lineTo(bx + 6, -16); ctx.lineTo(bx + 8, -7); ctx.moveTo(bx - 1, -16); ctx.lineTo(bx, -7); ctx.lineTo(bx - 8, -7); ctx.stroke();
+      ctx.fillStyle = '#2a2342'; ctx.fillRect(bx - 4, -19, 6, 2.5);
+    });
+  } else if (id === 'truck') {
+    ctx.fillStyle = 'rgba(0,0,0,.25)'; ctx.beginPath(); ctx.ellipse(0, 1, 36, 4, 0, 0, 7); ctx.fill();
+    ctx.fillStyle = '#ff8a3d'; rr(-34, -36, 50, 32, 5); ctx.fill();
+    ctx.fillStyle = '#ffb070'; rr(16, -28, 18, 24, 5); ctx.fill();
+    ctx.fillStyle = '#cfe9ff'; rr(20, -25, 11, 9, 2); ctx.fill();
+    ctx.fillStyle = '#3a2350'; ctx.fillRect(-28, -30, 34, 13);
+    ctx.fillStyle = '#ffd23f'; ctx.beginPath(); ctx.moveTo(-31, -30); ctx.lineTo(9, -30); ctx.lineTo(5, -24); ctx.lineTo(-27, -24); ctx.fill();
+    ctx.fillStyle = '#fff'; for (let i = 0; i < 5; i++) ctx.fillRect(-29 + i * 8, -30, 4, 6);
+    txt('TACOS', -9, -15, 8, '#fff', 'center', 900);
+    wheel(-20, -3, .62, 0); wheel(22, -3, .62, 0);
+  } else if (id === 'cart') {
+    ctx.fillStyle = '#8b5a2b'; rr(-20, -22, 40, 20, 4); ctx.fill();
+    ctx.fillStyle = '#c98a4b'; ctx.fillRect(-20, -22, 40, 5);
+    ctx.strokeStyle = '#2a2342'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(0, -22); ctx.lineTo(0, -46); ctx.stroke();
+    for (let i = 0; i < 4; i++) { ctx.fillStyle = i % 2 ? '#fff' : '#35d07f'; ctx.beginPath(); ctx.moveTo(0, -54); ctx.lineTo(-26 + i * 13, -42); ctx.lineTo(-13 + i * 13, -42); ctx.fill(); }
+    circle(-12, -1, 4, '#2a2342'); circle(12, -1, 4, '#2a2342');
+    txt('☕', 0, -12, 11, '#fff');
+    const st = Math.sin(T * 2) * 2;
+    ctx.strokeStyle = 'rgba(255,255,255,.5)'; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(8, -26); ctx.quadraticCurveTo(12 + st, -32, 8, -38); ctx.stroke();
+  } else if (id === 'fount') {
+    ctx.fillStyle = '#8d82b3'; ctx.beginPath(); ctx.ellipse(0, -4, 30, 8, 0, 0, 7); ctx.fill();
+    ctx.fillStyle = '#5fc8ff'; ctx.beginPath(); ctx.ellipse(0, -6, 25, 5.5, 0, 0, 7); ctx.fill();
+    ctx.fillStyle = '#a99fd0'; ctx.fillRect(-4, -30, 8, 24); ctx.beginPath(); ctx.ellipse(0, -30, 12, 3.5, 0, 0, 7); ctx.fill();
+    for (let i = 0; i < 6; i++) {
+      const a = ((T * 1.6 + i / 6) % 1), side = i % 2 ? 1 : -1, px = side * (4 + a * 16), py = -32 - Math.sin(a * Math.PI) * 14 + a * 26;
+      circle(px, py, 2.2 * (1 - a * .4), 'rgba(190,235,255,.9)');
+    }
+    circle(0, -36, 3, 'rgba(220,245,255,.95)');
+  } else if (id === 'neon') {
+    const on = Math.sin(T * 7) > -.85;
+    ctx.fillStyle = '#1f1838'; rr(-26, -40, 52, 30, 6); ctx.fill();
+    ctx.strokeStyle = on ? '#ff6fcf' : '#7a3a66'; ctx.lineWidth = 2.5; rr(-26, -40, 52, 30, 6); ctx.stroke();
+    txt('OPEN', 0, -24, 12, on ? '#7dffe1' : '#3a6a60', 'center', 900);
+    ctx.fillStyle = '#2a2342'; ctx.fillRect(-2, -10, 4, 10);
+  } else if (id === 'heli') {
+    ctx.rotate(Math.sin(T * 1.5) * .06);
+    ctx.fillStyle = '#ffd23f'; ctx.beginPath(); ctx.ellipse(0, -16, 18, 11, 0, 0, 7); ctx.fill();
+    ctx.fillRect(10, -20, 26, 5); ctx.fillRect(32, -26, 4, 12);
+    ctx.fillStyle = '#cfe9ff'; ctx.beginPath(); ctx.ellipse(-8, -18, 8, 6, 0, 0, 7); ctx.fill();
+    ctx.strokeStyle = '#2a2342'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(-12, -1); ctx.lineTo(12, -1); ctx.moveTo(-6, -6); ctx.lineTo(-7, -1); ctx.moveTo(6, -6); ctx.lineTo(7, -1); ctx.stroke();
+    ctx.fillStyle = '#2a2342'; ctx.fillRect(-2, -32, 4, 6);
+    const bl = Math.cos(T * 40) * 30; ctx.fillRect(-Math.abs(bl), -33, Math.abs(bl) * 2, 2.5);
+  }
+  ctx.restore();
+}
+function drawHQ(P, el) {
+  const pop = easeBack(el * 4);
+  ctx.save(); ctx.translate(W / 2, H / 2); ctx.scale(pop, pop); ctx.translate(-W / 2, -H / 2);
+  const px = 12, py = 58, pw = W - 24, ph = 656;
+  ctx.fillStyle = 'rgba(0,0,0,.4)'; rr(px, py + 8, pw, ph, 24); ctx.fill();
+  const g = ctx.createLinearGradient(0, py, 0, py + ph); g.addColorStop(0, '#4b3d7d'); g.addColorStop(1, '#251d45');
+  ctx.fillStyle = g; rr(px, py, pw, ph, 24); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,.18)'; ctx.lineWidth = 2; ctx.stroke();
+  P.rects = [];
+  otxt('HQ UPGRADES', px + 22, py + 32, 24, '#fff', 'rgba(20,10,40,.7)', 5, 'left');
+  txt(`${meta.hq.length}/${HQ.length} built · perks last forever`, px + 22, py + 58, 11.5, 'rgba(255,255,255,.65)', 'left', 700);
+  ctx.fillStyle = 'rgba(0,0,0,.35)'; rr(px + pw - 152, py + 18, 80, 28, 14); ctx.fill();
+  coinIcon(px + pw - 136, py + 32, 8); txt(String(meta.coins), px + pw - 123, py + 33, 14, '#ffd23f', 'left', 900);
+  const cb = { x: px + pw - 60, y: py + 14, w: 42, h: 36, fn: () => { S.panel = null; } };
+  button(cb.x, cb.y, cb.w, cb.h, '✕', false, 18); P.rects.push(cb);
+  const cw = (pw - 48) / 2, ch = 172;
+  HQ.forEach((u, i) => {
+    const cx = px + 18 + (i % 2) * (cw + 12), cy = py + 78 + Math.floor(i / 2) * (ch + 10);
+    const built = hasHQ(u.id), afford = meta.coins >= u.price;
+    ctx.fillStyle = built ? 'rgba(53,208,127,.2)' : 'rgba(0,0,0,.28)'; rr(cx, cy, cw, ch, 16); ctx.fill();
+    ctx.strokeStyle = built ? '#35d07f' : 'rgba(255,255,255,.1)'; ctx.lineWidth = built ? 2.5 : 1.5; ctx.stroke();
+    ctx.save(); rr(cx, cy, cw, ch, 16); ctx.clip();
+    const sg = ctx.createLinearGradient(0, cy, 0, cy + 82); sg.addColorStop(0, '#c8608a'); sg.addColorStop(1, '#ffb070');
+    ctx.fillStyle = sg; ctx.globalAlpha = built ? .9 : .45; ctx.fillRect(cx, cy, cw, 82); ctx.globalAlpha = 1;
+    ctx.fillStyle = '#5a4d80'; ctx.fillRect(cx, cy + 74, cw, 8);
+    ctx.globalAlpha = built ? 1 : .8; drawHQIcon(u.id, cx + cw / 2, cy + 74, 1.25, S.t); ctx.globalAlpha = 1;
+    ctx.restore();
+    txt(u.name, cx + cw / 2, cy + 98, 14, '#fff', 'center', 900);
+    const ls = wrapLines(u.perk, cw - 20, 10.5);
+    ls.forEach((l, j) => txt(l, cx + cw / 2, cy + 116 + j * 13, 10.5, built ? '#b6ffcf' : 'rgba(255,255,255,.7)', 'center', 700));
+    const br = { x: cx + 14, y: cy + ch - 34, w: cw - 28, h: 26, fn: () => buildHQ(u) };
+    let shake = 0;
+    if (P.deny && P.deny.id === u.id && S.t - P.deny.t < .35) shake = Math.sin((S.t - P.deny.t) * 70) * 4;
+    br.x += shake;
+    if (built) { ctx.fillStyle = '#35d07f'; rr(br.x, br.y, br.w, br.h, 13); ctx.fill(); txt('✓ Built', br.x + br.w / 2, br.y + 14, 12, '#fff', 'center', 900); }
+    else {
+      ctx.globalAlpha = afford ? 1 : .55;
+      button(br.x, br.y, br.w, br.h, '', afford, 12);
+      ctx.font = `900 13px ${FONT}`; const tw = ctx.measureText(String(u.price)).width;
+      coinIcon(br.x + br.w / 2 - tw / 2 - 7, br.y + 13, 7);
+      txt(String(u.price), br.x + br.w / 2 + 6, br.y + 14, 13, afford ? '#3a2600' : '#fff', 'center', 900);
+      ctx.globalAlpha = 1;
+      P.rects.push(br);
+    }
+    if (P.deny && P.deny.id === u.id && S.t - P.deny.t < 1.2) txt(`Need ${u.price - meta.coins} more`, cx + cw / 2, cy + 14, 11, '#ff8a95', 'center', 900);
+  });
+  txt('Built upgrades appear outside your tower.', W / 2, py + ph - 14, 11, 'rgba(255,255,255,.55)', 'center', 700);
+  ctx.restore();
 }
 
 function homeUpdate(dt) {
@@ -1774,29 +2319,119 @@ function skyAt(v) {
   return [lerpCol(ta, tb, k), lerpCol(ba, bb, k)];
 }
 const HSTARS = (() => { const r = mulberry32(5); return Array.from({ length: 70 }, () => ({ x: r() * W, y: r() * H, s: r() * 1.6 + .4, p: r() * 6 })); })();
-
-function drawHome() {
-  ctx.setTransform(scale * dpr, 0, 0, scale * dpr, 0, 0);
-  const T = S.t, view = (HOME.scroll - 400) / SP + 1;
+// The city around the tower: two skyline layers (parallax) and clouds that hang at fixed altitudes.
+const CITY = (() => {
+  const r = mulberry32(77), far = [], near = [], clouds = [];
+  for (let x = -30; x < W + 30;) { const w = 34 + r() * 46; far.push({ x, w, h: 120 + r() * 300, ant: r() < .3, lit: r() }); x += w + 2; }
+  for (const side of [-1, 1]) {
+    let x = side < 0 ? -64 : W - 70;
+    for (let k = 0; k < 2; k++) {
+      const w = 56 + r() * 24, h = 170 + r() * 280;
+      near.push({ x: side < 0 ? x + k * 40 : x - k * 38, w, h, side, cap: Math.floor(r() * 3), hue: r() });
+    }
+  }
+  for (let i = 0; i < 110; i++) { const side = r() < .5 ? -1 : 1; clouds.push({ x: side < 0 ? -50 + r() * 60 : W - 60 + r() * 50, alt: 400 + r() * 12000, s: .6 + r() * .9, v: 4 + r() * 8, ph: r() * 6, front: r() < .3 }); }
+  return { far, near, clouds };
+})();
+function puff(x, y, s, col) {
+  ctx.fillStyle = col; ctx.beginPath();
+  ctx.arc(x, y, 14 * s, 0, 7); ctx.arc(x + 18 * s, y - 9 * s, 18 * s, 0, 7); ctx.arc(x + 38 * s, y - 2 * s, 14 * s, 0, 7); ctx.arc(x + 52 * s, y + 4 * s, 10 * s, 0, 7);
+  ctx.fill(); rr(x - 6 * s, y, 66 * s, 14 * s, 7 * s); ctx.fill();
+}
+function drawClouds(T, front) {
+  const dusk = clamp(((HOME.scroll - 400) / SP - 20) / 60, 0, 1);
+  for (const c of CITY.clouds) {
+    if (c.front !== front) continue;
+    const y = (HOME.scroll - c.alt) * .7 + 200;
+    if (y < MAP_TOP - 60 || y > MAP_BOT + 40) continue;
+    const x = c.x + Math.sin(T * c.v * .03 + c.ph) * 26;
+    const col = front ? `rgba(255,230,235,${.28 - dusk * .12})` : lerpCol('#ffd6d6', '#5a5a9a', dusk);
+    if (!front) ctx.globalAlpha = .55;
+    puff(x, y, c.s, col); ctx.globalAlpha = 1;
+  }
+}
+function drawCityBack(view, T) {
   const [top, bot] = skyAt(view);
   const g = ctx.createLinearGradient(0, 0, 0, H); g.addColorStop(0, top); g.addColorStop(1, bot);
   ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  const d = HOME.scroll - 400;
   const starA = clamp((view - 12) / 50, 0, 1);
   if (starA > 0) for (const s of HSTARS) {
     const y = (s.y + HOME.scroll * .05) % H;
     ctx.globalAlpha = starA * (.4 + .4 * Math.sin(T * 2 + s.p)); circle(s.x, y, s.s, '#fff');
   }
   ctx.globalAlpha = 1;
-  if (view > 90) { // you've left the atmosphere
-    circle(330, 300 + (HOME.scroll * .03) % 200, 22, 'rgba(230,230,255,.5)');
+  // setting sun: sinks below the city as you climb
+  const sy = 250 + d * .18, sx = W - 40;
+  if (sy < H + 120) {
+    const sg = ctx.createRadialGradient(sx, sy, 10, sx, sy, 170);
+    sg.addColorStop(0, 'rgba(255,240,180,.9)'); sg.addColorStop(.3, 'rgba(255,190,120,.4)'); sg.addColorStop(1, 'rgba(255,140,120,0)');
+    ctx.fillStyle = sg; ctx.fillRect(sx - 170, sy - 170, 340, 340);
+    circle(sx, sy, 44, '#fff1b8');
   }
+  // moon, once you're above the clouds
+  if (view > 55) {
+    const my = 210 + ((d * .04) % 300), mx = 58;
+    ctx.globalAlpha = clamp((view - 55) / 20, 0, 1);
+    circle(mx, my, 24, '#f4f1ff'); circle(mx + 9, my - 6, 21, top);
+    ctx.globalAlpha = 1;
+  }
+  drawClouds(T, false);
+  // far skyline
+  const fb = 552 + d * .3;
+  if (fb - 440 < H) {
+    for (const b of CITY.far) {
+      const t = fb - b.h;
+      ctx.fillStyle = 'rgba(80,50,110,.55)'; ctx.fillRect(b.x, t, b.w, b.h);
+      if (b.ant) { ctx.fillRect(b.x + b.w / 2 - 1, t - 14, 2, 14); circle(b.x + b.w / 2, t - 14, 2, Math.sin(T * 3 + b.x) > 0 ? '#ff5a5f' : '#6a2b3a'); }
+      ctx.fillStyle = 'rgba(255,214,140,.35)';
+      for (let yy = t + 10; yy < fb - 10; yy += 16) for (let xx = b.x + 6; xx < b.x + b.w - 8; xx += 11) if (hash(xx | 0, yy | 0) < .3 + b.lit * .2) ctx.fillRect(xx, yy, 4, 6);
+    }
+  }
+  // near neighbours peeking out on both sides of the tower
+  const nb = 552 + d * .55;
+  for (const b of CITY.near) {
+    const t = nb - b.h; if (t > H || nb < 0) continue;
+    const base = b.hue < .5 ? '#3d3366' : '#33405e';
+    const gg = ctx.createLinearGradient(b.x, 0, b.x + b.w, 0); gg.addColorStop(0, shade(base, b.side < 0 ? .12 : -.1)); gg.addColorStop(1, shade(base, b.side < 0 ? -.12 : .1));
+    ctx.fillStyle = gg; ctx.fillRect(b.x, t, b.w, b.h);
+    ctx.fillStyle = shade(base, -.25); ctx.fillRect(b.x - 3, t - 6, b.w + 6, 6);
+    if (b.cap === 1) { ctx.fillRect(b.x + b.w * .3, t - 22, b.w * .4, 16); }
+    if (b.cap === 2) { ctx.fillRect(b.x + b.w / 2 - 1.5, t - 40, 3, 34); circle(b.x + b.w / 2, t - 40, 2.5, Math.sin(T * 2.5 + b.h) > 0 ? '#ff5a5f' : '#5a2030'); }
+    for (let yy = t + 12; yy < nb - 12; yy += 22) for (let xx = b.x + 8; xx < b.x + b.w - 10; xx += 14) {
+      const lit = hash((xx * 3) | 0, (yy - t) | 0) < .45;
+      ctx.fillStyle = lit ? 'rgba(255,214,130,.75)' : 'rgba(20,16,44,.5)'; ctx.fillRect(xx, yy, 7, 11);
+    }
+  }
+}
+// Soft light across the tower: warm sunset rim on the left, cool shadow on the right.
+function drawTowerShade(lo, hi) {
+  const t = nodeY(hi) - SP / 2, b = nodeY(lo) + SP / 2;
+  const g = ctx.createLinearGradient(BX0, 0, BX1, 0);
+  g.addColorStop(0, 'rgba(255,170,120,.16)'); g.addColorStop(.18, 'rgba(255,170,120,0)'); g.addColorStop(.8, 'rgba(10,0,40,0)'); g.addColorStop(1, 'rgba(10,0,40,.22)');
+  ctx.fillStyle = g; ctx.fillRect(BX0 - 4, t, BX1 - BX0 + 8, b - t);
+}
+// Helipad upgrade: the company chopper loops around the tower.
+function drawHeli(T) {
+  const k = T * .22, x = W / 2 + Math.sin(k) * (W / 2 + 60), y = MAP_TOP + 90 + Math.sin(k * 2.3) * 40;
+  const dir = Math.cos(k) > 0 ? -1 : 1;
+  ctx.save(); ctx.translate(x, y); ctx.scale(dir * .9, .9); drawHQIcon('heli', 0, 0, 1, T); ctx.restore();
+}
+
+function drawHome() {
+  ctx.setTransform(scale * dpr, 0, 0, scale * dpr, 0, 0);
+  const T = S.t, view = (HOME.scroll - 400) / SP + 1;
+  HOME.rects = [];
+  drawCityBack(view, T);
   // the office tower: one floor per shift
   const lo = Math.max(1, Math.floor(1 + (HOME.scroll - H - 60) / SP)), hi = Math.floor(1 + (HOME.scroll + 60) / SP) + 1;
   const topFloor = meta.level + 5;
   for (let L = Math.min(hi, topFloor); L >= lo; L--) drawFloor(L, T);
+  drawTowerShade(lo, Math.min(hi, topFloor));
   drawConstruction(topFloor, T);
   drawLobby(T);
-  HOME.rects = [];
+  drawClouds(T, true);
+  if (hasHQ('heli')) drawHeli(T);
   for (let L = lo; L <= Math.min(hi, topFloor); L++) drawNode(L, T, L > meta.level + 3 ? clamp(1 - (L - meta.level - 3) / 3, .35, 1) : 1);
   // you-are-here worker beside the current floor
   const cx = nodeX(meta.level), cy = nodeY(meta.level);
@@ -1808,7 +2443,7 @@ function drawHome() {
   drawHomeChrome(T);
 }
 
-const BX0 = 28, BX1 = W - 28, PANES = 6;
+const BX0 = 50, BX1 = W - 50, PANES = 6;
 const hash = (a, b) => { let h = (a * 374761393 + b * 668265263) | 0; h = (h ^ (h >>> 13)) * 1274126177; return ((h ^ (h >>> 16)) >>> 0) / 4294967296; };
 
 // What you see through one office window: a little scene picked per floor/pane.
@@ -1853,8 +2488,11 @@ function drawFloor(L, T) {
     } else {
       ctx.save(); ctx.beginPath(); ctx.rect(wx, wy, pw, wh); ctx.clip();
       ctx.fillStyle = 'rgba(255,255,255,.08)'; ctx.beginPath(); ctx.moveTo(wx + pw * .2, wy); ctx.lineTo(wx + pw * .55, wy); ctx.lineTo(wx + pw * .1, wy + wh); ctx.lineTo(wx - pw * .25, wy + wh); ctx.fill();
+      const bl = hash(L, i + 50);
+      if (bl < .35) { ctx.fillStyle = 'rgba(150,160,210,.22)'; const bh = wh * (.25 + bl); ctx.fillRect(wx, wy, pw, bh); ctx.fillStyle = 'rgba(20,20,50,.25)'; for (let yy = wy + 4; yy < wy + bh; yy += 4) ctx.fillRect(wx, yy, pw, 1); }
       ctx.restore();
     }
+    ctx.fillStyle = lit ? 'rgba(90,60,40,.22)' : 'rgba(0,0,0,.2)'; ctx.fillRect(wx + pw / 2 - .75, wy, 1.5, wh);
     ctx.strokeStyle = 'rgba(30,22,55,.6)'; ctx.lineWidth = 1.5; ctx.strokeRect(wx, wy, pw, wh);
   }
   // pillars + floor slab
@@ -1864,7 +2502,7 @@ function drawFloor(L, T) {
   ctx.fillStyle = rank ? (meta.level >= L ? '#ffd23f' : '#8a7f4a') : '#8d82b3'; ctx.fillRect(BX0 - 4, bot - slabH, BX1 - BX0 + 8, slabH);
   ctx.fillStyle = 'rgba(255,255,255,.25)'; ctx.fillRect(BX0 - 4, bot - slabH, BX1 - BX0 + 8, 2);
   ctx.fillStyle = 'rgba(0,0,0,.25)'; ctx.fillRect(BX0, bot, BX1 - BX0, 3);
-  if (rank) txt(`${rank[1].toUpperCase()} FLOORS`, W / 2, bot - 8.5, 10, meta.level >= L ? '#3a2600' : 'rgba(255,255,255,.6)', 'center', 900);
+  if (rank) { const right = nodeX(L) < W / 2; txt(`${rank[1].toUpperCase()} FLOORS`, right ? BX1 - 20 : BX0 + 20, bot - 8.5, 10, meta.level >= L ? "#3a2600" : "rgba(255,255,255,.6)", right ? "right" : "left", 900); }
   // floor number on the left pillar plate
   ctx.fillStyle = 'rgba(20,12,40,.7)'; rr(BX0 - 2, top + 14, 22, 14, 4); ctx.fill();
   txt(String(L), BX0 + 9, top + 21.5, 8.5, lit ? '#ffe27a' : 'rgba(255,255,255,.45)', 'center', 900);
@@ -1906,11 +2544,14 @@ function drawLobby(T) {
   const g0 = nodeY(1) + SP / 2;                       // ground-floor ceiling
   if (g0 > H + 20) return;
   const lb = g0 + 104;
-  ctx.fillStyle = '#3a3160'; ctx.fillRect(BX0, g0, BX1 - BX0, lb - g0);
-  // company sign
+  const lg = ctx.createLinearGradient(0, g0, 0, lb); lg.addColorStop(0, '#463b72'); lg.addColorStop(1, '#2f2752');
+  ctx.fillStyle = lg; ctx.fillRect(BX0, g0, BX1 - BX0, lb - g0);
+  // company sign (glows pink once the Neon Sign is built)
+  const neon = hasHQ('neon'), flick = neon && Math.sin(T * 7) > -.9;
+  if (flick) { ctx.fillStyle = 'rgba(255,111,207,.22)'; rr(W / 2 - 120, g0 + 2, 240, 38, 12); ctx.fill(); }
   ctx.fillStyle = '#1f1838'; rr(W / 2 - 110, g0 + 8, 220, 26, 6); ctx.fill();
-  ctx.strokeStyle = '#ffd23f'; ctx.lineWidth = 2; ctx.stroke();
-  txt('QUITTING TIME CO.', W / 2, g0 + 21.5, 14, '#ffd23f', 'center', 900);
+  ctx.strokeStyle = flick ? '#ff6fcf' : '#ffd23f'; ctx.lineWidth = 2; ctx.stroke();
+  txt('QUITTING TIME CO.', W / 2, g0 + 21.5, 14, flick ? '#ffe0f6' : '#ffd23f', 'center', 900);
   // side windows
   for (const sx of [BX0 + 14, BX1 - 94]) {
     const g = ctx.createLinearGradient(0, g0 + 42, 0, lb); g.addColorStop(0, '#fff2c4'); g.addColorStop(1, '#f2bd62');
@@ -1926,17 +2567,41 @@ function drawLobby(T) {
   const ang = T * 1.3;
   for (let k = 0; k < 2; k++) { const dx = Math.cos(ang + k * Math.PI / 2) * 40; ctx.beginPath(); ctx.moveTo(W / 2 - dx, g0 + 56); ctx.lineTo(W / 2 - dx, lb - 4); ctx.lineTo(W / 2 + dx, lb - 4); ctx.lineTo(W / 2 + dx, g0 + 56); ctx.stroke(); }
   ctx.beginPath(); ctx.moveTo(W / 2, g0 + 52); ctx.lineTo(W / 2, lb); ctx.stroke();
-  // sidewalk, street, trees, lamp and a shuttle waiting at the curb
-  ctx.fillStyle = '#8d82b3'; ctx.fillRect(0, lb, W, 14);
-  ctx.fillStyle = '#29223d'; ctx.fillRect(0, lb + 14, W, H);
-  ctx.fillStyle = 'rgba(255,230,150,.4)'; for (let x = 0; x < W; x += 40) ctx.fillRect(x + 10, lb + 42, 20, 3);
-  for (const tx of [12, W - 12]) {
-    ctx.fillStyle = '#5a3a2a'; ctx.fillRect(tx - 3, lb - 40, 6, 40);
-    circle(tx, lb - 46, 18, '#2f9a5f'); circle(tx - 8, lb - 54, 12, '#3ab070'); circle(tx + 8, lb - 52, 11, '#45c07d');
+  if (neon) drawHQIcon('neon', BX0 + 54, g0 + 74, .62, T);
+  // plaza, street, trees and lamp
+  const pg = ctx.createLinearGradient(0, lb, 0, lb + 20); pg.addColorStop(0, '#a49ad0'); pg.addColorStop(1, '#7d72a8');
+  ctx.fillStyle = pg; ctx.fillRect(0, lb, W, 20);
+  ctx.fillStyle = 'rgba(255,255,255,.12)'; for (let x = 0; x < W; x += 30) ctx.fillRect(x, lb, 1.5, 20);
+  ctx.fillStyle = '#5a4d80'; ctx.fillRect(0, lb + 18, W, 4);
+  ctx.fillStyle = '#29223d'; ctx.fillRect(0, lb + 22, W, H);
+  ctx.fillStyle = 'rgba(255,230,150,.4)'; for (let x = 0; x < W; x += 40) ctx.fillRect(x + 10, lb + 52, 20, 3);
+  for (const tx of [16, W - 16]) {
+    ctx.fillStyle = 'rgba(0,0,0,.2)'; ctx.beginPath(); ctx.ellipse(tx, lb + 10, 16, 4, 0, 0, 7); ctx.fill();
+    ctx.fillStyle = '#5a3a2a'; ctx.fillRect(tx - 3, lb - 30, 6, 40);
+    circle(tx, lb - 38, 18, '#2f9a5f'); circle(tx - 8, lb - 46, 12, '#3ab070'); circle(tx + 8, lb - 44, 11, '#45c07d');
   }
-  ctx.fillStyle = '#2a2342'; ctx.fillRect(W / 2 + 76, lb - 70, 4, 70); circle(W / 2 + 78, lb - 72, 7, '#fff3a6');
-  const bus = { x: 26, s: .62, color: (Math.floor(T / 3)) % PAL.length, route: 5, state: 'q', bob: T * 6, wheel: 0, assigned: 0, seats: [null, null, null] };
-  drawBus(bus, lb + 50, meta.bus);
+  const lx = W / 2 + 70;
+  ctx.fillStyle = '#2a2342'; ctx.fillRect(lx - 2, lb - 58, 4, 68); ctx.fillRect(lx - 7, lb + 7, 14, 4);
+  circle(lx, lb - 60, 9, 'rgba(255,243,166,.25)'); circle(lx, lb - 60, 6, '#fff3a6');
+  // HQ upgrades live out here. Unbuilt spots show a "+" you can tap.
+  const spots = { bikes: [44, lb + 12, .8], cart: [112, lb + 14, .85], fount: [W - 74, lb + 14, .95], truck: [W - 70, lb + 64, .95] };
+  for (const [id, [sx, sy, sc]] of Object.entries(spots)) {
+    if (hasHQ(id)) {
+      drawHQIcon(id, sx, sy, sc, T);
+      if (HOME.built && HOME.built.id === id && S.t - HOME.built.t < 3) {
+        const k = (S.t - HOME.built.t) % 1; ctx.strokeStyle = `rgba(255,210,63,${1 - k})`; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(sx, sy - 20, 20 + k * 30, 0, 7); ctx.stroke();
+      }
+    } else if (meta.best >= 1) {
+      const a = .45 + Math.sin(T * 3 + sx) * .15;
+      ctx.globalAlpha = a; ctx.setLineDash([4, 4]); ctx.strokeStyle = '#fff'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(sx, sy - 16, 14, 0, 7); ctx.stroke(); ctx.setLineDash([]);
+      txt('+', sx, sy - 15, 18, '#fff', 'center', 900); ctx.globalAlpha = 1;
+      HOME.rects.push({ x: sx - 20, y: sy - 36, w: 40, h: 40, fn: openHQ });
+    }
+  }
+  // a shuttle waiting at the curb, in your current paint job
+  const bus = { x: 22, s: .62, color: (Math.floor(T / 3)) % PAL.length, route: 5, state: 'q', bob: T * 6, wheel: 0, assigned: 0, seats: [null, null, null] };
+  drawBus(bus, lb + 60, meta.bus);
 }
 
 function drawNode(L, T, alpha) {
@@ -1971,12 +2636,39 @@ function drawNode(L, T, alpha) {
   } });
 }
 
+function iconGear(x, y, col) {
+  ctx.fillStyle = col; ctx.beginPath();
+  for (let i = 0; i < 16; i++) { const a = i / 16 * Math.PI * 2, r = i % 2 ? 7 : 10; ctx.lineTo(x + Math.cos(a) * r, y + Math.sin(a) * r); }
+  ctx.fill(); circle(x, y, 3.5, '#463a70');
+}
+function iconCalendar(x, y, day) {
+  ctx.fillStyle = '#fff'; rr(x - 11, y - 9, 22, 20, 4); ctx.fill();
+  ctx.fillStyle = '#ff5a5f'; rr(x - 11, y - 9, 22, 7, 3); ctx.fill(); ctx.fillRect(x - 11, y - 5, 22, 3);
+  ctx.fillStyle = '#2a2342'; ctx.fillRect(x - 6, y - 12, 2.5, 6); ctx.fillRect(x + 3.5, y - 12, 2.5, 6);
+  txt(String(day), x, y + 4.5, 10, '#2a2342', 'center', 900);
+}
+function openHotInfo() {
+  showPanel({ pause: true, title: '🔥 Hot Streak', hot: meta.hot, hotAlways: true,
+    sub: 'Clear new shifts in a row to heat up. 1 win: +1 couch. 3 wins: free Coffee too. 5 wins: free Undo too. Lose, quit or restart a shift and the fire goes out.',
+    btns: [{ label: `Play Shift ${meta.level} ▶`, fn: () => playLevel(meta.level), primary: true }, { label: 'Close', fn: () => { S.panel = null; } }] });
+}
+
 function drawHomeChrome(T) {
   // top bar
-  const tg = ctx.createLinearGradient(0, 0, 0, MAP_TOP); tg.addColorStop(0, 'rgba(20,12,40,.95)'); tg.addColorStop(1, 'rgba(20,12,40,.55)');
+  const tg = ctx.createLinearGradient(0, 0, 0, MAP_TOP); tg.addColorStop(0, 'rgba(20,12,40,.96)'); tg.addColorStop(1, 'rgba(20,12,40,.6)');
   ctx.fillStyle = tg; ctx.fillRect(0, 0, W, MAP_TOP);
-  otxt('QUITTING TIME', W / 2, 26, 24, '#fff', 'rgba(20,10,40,.8)', 5);
-  txt(`${rankOf(meta.level).toUpperCase()} · SHIFT ${meta.level}`, W / 2, 48, 10, '#ffd9a8', 'center', 900);
+  ctx.fillStyle = 'rgba(255,210,63,.25)'; ctx.fillRect(0, MAP_TOP - 1, W, 1);
+  otxt('QUITTING TIME', W / 2, 24, 23, '#fff', 'rgba(20,10,40,.8)', 5);
+  const nr = RANKS.find(([m]) => m > meta.level);
+  txt(`${rankOf(meta.level).toUpperCase()} · SHIFT ${meta.level}` + (nr ? `  ·  ${nr[1].toUpperCase()} IN ${nr[0] - meta.level}` : ''), W / 2, 46, 9.5, '#ffd9a8', 'center', 900);
+  // payday (left) and settings (right)
+  const pay = { x: 12, y: 8, w: 42, h: 42, ui: true, fn: openPayday };
+  button(pay.x, pay.y, pay.w, pay.h - 4, '', false, 12); iconCalendar(pay.x + 21, pay.y + 19, (payAvailable() ? payNext() : meta.pay.day) + 1);
+  if (payAvailable() && meta.best >= 1) circle(pay.x + pay.w - 4, pay.y + 3, 5 + Math.sin(T * 6), '#ff5a5f');
+  const gear = { x: W - 54, y: 8, w: 42, h: 42, ui: true, fn: () => openSettings(null) };
+  button(gear.x, gear.y, gear.w, gear.h - 4, '', false, 12); iconGear(gear.x + 21, gear.y + 19, '#fff');
+  if (meta.best >= 1) HOME.rects.unshift(pay);
+  HOME.rects.unshift(gear);
   ctx.fillStyle = 'rgba(0,0,0,.4)'; rr(14, 62, 92, 30, 15); ctx.fill();
   coinIcon(31, 77, 9); txt(String(meta.coins), 46, 78, 14, '#ffd23f', 'left', 900);
   // star chest progress
@@ -1986,13 +2678,13 @@ function drawHomeChrome(T) {
   starShape(bx + 17, 77, 9, '#ffd23f', '#fff6c8');
   txt(String(tot), bx + 32, 78, 13, '#fff', 'left', 900);
   const px0 = bx + 64, pw = bw - 112;
-  ctx.fillStyle = 'rgba(255,255,255,.12)'; rr(px0, 72, pw, 10, 5); ctx.fill();
-  ctx.fillStyle = ready ? '#35d07f' : '#ffd23f'; rr(px0, 72, Math.max(10, pw * clamp(into / CHEST_EVERY, 0, 1)), 10, 5); ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,.12)'; rr(px0, 70, pw, 14, 7); ctx.fill();
+  ctx.fillStyle = ready ? '#35d07f' : '#ffd23f'; rr(px0, 70, Math.max(14, pw * clamp(into / CHEST_EVERY, 0, 1)), 14, 7); ctx.fill();
   const chx = bx + bw - 26, bounce = ready ? Math.abs(Math.sin(T * 5)) * 4 : 0;
   ctx.fillStyle = ready ? '#ff8a3d' : '#7a5a3a'; rr(chx - 13, 66 - bounce, 26, 20, 4); ctx.fill();
   ctx.fillStyle = ready ? '#ffd23f' : '#a8854f'; ctx.fillRect(chx - 13, 73 - bounce, 26, 3); ctx.fillRect(chx - 2, 70 - bounce, 4, 8);
-  if (ready) { circle(chx + 12, 64 - bounce, 5, '#ff5a5f'); HOME.rects.unshift({ x: bx, y: 58, w: bw, h: 38, fn: claimChest }); }
-  else txt(`${into}/${CHEST_EVERY}`, px0 + pw / 2, 77.5, 8, '#3a2600', 'center', 900);
+  if (ready) { circle(chx + 12, 64 - bounce, 5, '#ff5a5f'); HOME.rects.unshift({ x: bx, y: 58, w: bw, h: 38, ui: true, fn: claimChest }); }
+  else otxt(`${into}/${CHEST_EVERY}`, px0 + pw / 2, 77.5, 10, '#fff', 'rgba(20,10,40,.85)', 3);
   // "back to my floor" pill
   const cy = nodeY(meta.level);
   if (cy < MAP_TOP - 10 || cy > MAP_BOT + 10) {
@@ -2000,44 +2692,83 @@ function drawHomeChrome(T) {
     ctx.fillStyle = 'rgba(20,12,40,.85)'; rr(W / 2 - 80, py, 160, 30, 15); ctx.fill();
     ctx.strokeStyle = '#ffd23f'; ctx.lineWidth = 2; ctx.stroke();
     txt(`${up ? '▲' : '▼'} Back to Shift ${meta.level}`, W / 2, py + 15.5, 12, '#ffd23f', 'center', 900);
-    HOME.rects.unshift({ x: W / 2 - 80, y: py, w: 160, h: 30, fn: () => { HOME.target = 420 + (meta.level - 1) * SP; } });
+    HOME.rects.unshift({ x: W / 2 - 80, y: py, w: 160, h: 30, ui: true, fn: () => { HOME.target = 420 + (meta.level - 1) * SP; } });
   }
   // bottom bar
-  const bg = ctx.createLinearGradient(0, MAP_BOT, 0, H); bg.addColorStop(0, 'rgba(20,12,40,.6)'); bg.addColorStop(.25, 'rgba(20,12,40,.95)');
+  const bg = ctx.createLinearGradient(0, MAP_BOT, 0, H); bg.addColorStop(0, 'rgba(20,12,40,.6)'); bg.addColorStop(.25, 'rgba(20,12,40,.96)');
   ctx.fillStyle = bg; ctx.fillRect(0, MAP_BOT, W, H - MAP_BOT);
   const boss = isBoss(meta.level);
-  const pb = { x: 28, y: MAP_BOT + 14, w: W - 56, h: 54, fn: () => playLevel(meta.level) };
+  const pb = { x: 28, y: MAP_BOT + 9, w: W - 56, h: 50, ui: true, fn: () => playLevel(meta.level) };
   const pulse = 1 + Math.sin(T * 4) * .02;
   ctx.save(); ctx.translate(W / 2, pb.y + pb.h / 2); ctx.scale(pulse, pulse); ctx.translate(-W / 2, -(pb.y + pb.h / 2));
   button(pb.x, pb.y, pb.w, pb.h, boss ? `⚠ REVIEW · SHIFT ${meta.level} ▶` : `PLAY SHIFT ${meta.level} ▶`, true, 20);
   ctx.restore();
   HOME.rects.unshift(pb);
-  const bw3 = (W - 56 - 24) / 4, by = MAP_BOT + 80;
-  const dAvail = dailyAvailable(), dDone = meta.daily.last === dayIndex();
+  // Hot Streak badge sits on the PLAY button's corner
+  if (meta.best >= 1) {
+    const hx = pb.x + 8, hy = pb.y - 2, on = meta.hot > 0;
+    if (on) circle(hx, hy, 25 + Math.sin(T * 5) * 2, 'rgba(255,138,61,.3)');
+    circle(hx, hy + 2, 21, 'rgba(0,0,0,.4)'); circle(hx, hy, 21, on ? '#3a1a10' : '#2a2342');
+    ctx.strokeStyle = on ? '#ff8a3d' : 'rgba(255,255,255,.3)'; ctx.lineWidth = 2.5; ctx.beginPath(); ctx.arc(hx, hy, 21, 0, 7); ctx.stroke();
+    ctx.globalAlpha = on ? 1 : .35; drawFlame(hx, hy - 2, .95, T); ctx.globalAlpha = 1;
+    otxt(String(meta.hot), hx, hy + 4, 12, '#fff', 'rgba(100,20,0,.85)', 3);
+    HOME.rects.unshift({ x: hx - 24, y: hy - 24, w: 48, h: 40, ui: true, fn: openHotInfo });
+  }
+  const by = MAP_BOT + 68, tabW = (W - 20 - 4 * 6) / 5;
+  const dAvail = dailyAvailable(), dDone = meta.daily.last === dayIndex(), rOpen = rushOpen();
+  const dayStreak = dDone || meta.daily.last === dayIndex() - 1 ? meta.daily.streak : 0;
   const items = [
-    { label: dDone ? '✓ Daily' : '🔥 Daily', fn: () => {
+    { icon: 'rush', label: 'Rush Hour', off: !rOpen, dot: rOpen && !meta.rush.runs, fn: () => {
+        if (rOpen) playLevel(meta.level, { rush: true });
+        else { sfx.nope(); floatText(W / 2, by - 10, `Rush Hour unlocks after Shift ${RUSH_UNLOCK}`, '#ffd9a8', 14); }
+      } },
+    { icon: 'daily', label: dayStreak ? `Daily · ${dayStreak}` : 'Daily', off: !dAvail, tick: dDone, dot: dAvail, fn: () => {
         if (dAvail) playLevel(meta.level, { daily: true });
         else { sfx.nope(); floatText(W / 2, by - 10, dDone ? 'Come back tomorrow for a new one!' : 'Unlocks after Shift 3', '#ffd9a8', 14); }
-      }, dot: dAvail },
-    { label: 'Tasks', fn: openTasks, dot: tasksClaimable() > 0 },
-    { label: 'Shop', fn: openShop, dot: canBuyAnything() },
-    { label: 'Settings', fn: () => openSettings(null) },
+      } },
+    { icon: 'tasks', label: 'Tasks', fn: openTasks, dot: tasksClaimable() > 0 },
+    { icon: 'hq', label: 'HQ', fn: openHQ, dot: canBuildAnything() },
+    { icon: 'shop', label: 'Shop', fn: openShop, dot: canBuyAnything() },
   ];
   items.forEach((it, i) => {
-    const r = { x: 28 + i * (bw3 + 8), y: by, w: bw3, h: 40, fn: it.fn };
-    ctx.globalAlpha = i === 0 && !dAvail ? .6 : 1;
-    button(r.x, r.y, r.w, r.h, it.label, false, 13);
+    const r = { x: 10 + i * (tabW + 6), y: by, w: tabW, h: 54, ui: true, fn: it.fn }, cx = r.x + tabW / 2;
+    ctx.fillStyle = 'rgba(0,0,0,.4)'; rr(r.x, r.y + 3, r.w, r.h, 14); ctx.fill();
+    const g = ctx.createLinearGradient(0, r.y, 0, r.y + r.h); g.addColorStop(0, '#5d4f8a'); g.addColorStop(1, '#3d3266');
+    ctx.fillStyle = g; rr(r.x, r.y, r.w, r.h, 14); ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,.14)'; ctx.lineWidth = 1.2; ctx.stroke();
+    ctx.globalAlpha = it.off ? .45 : 1;
+    tabIcon(it.icon, cx, r.y + 21, T);
+    txt(it.label, cx, r.y + 44, 10.5, '#fff', 'center', 900);
     ctx.globalAlpha = 1;
-    if (it.dot) circle(r.x + r.w - 6, r.y + 4, 5 + Math.sin(T * 6), '#ff5a5f');
+    if (it.icon === 'rush' && meta.rush.best) { const m = rushMedal(meta.rush.best); if (m) medalIcon(r.x + r.w - 13, r.y + 14, 6, m - 1, true); }
+    if (it.tick) { circle(cx + 15, r.y + 12, 8, '#35d07f'); txt('✓', cx + 15, r.y + 12.5, 10, '#fff', 'center', 900); }
+    if (it.dot) circle(r.x + r.w - 5, r.y + 4, 5 + Math.sin(T * 6), '#ff5a5f');
     HOME.rects.unshift(r);
   });
-  if (meta.daily.streak && (meta.daily.last === dayIndex() || meta.daily.last === dayIndex() - 1))
-    txt(`🔥 ${meta.daily.streak}-day streak`, 28 + bw3 / 2, by + 50, 9.5, '#ffb070', 'center', 900);
+}
+function tabIcon(id, x, y, T) {
+  if (id === 'rush') {
+    ctx.fillStyle = '#e9e9f3'; ctx.fillRect(x - 2.5, y - 14, 5, 5); circle(x, y + 1, 11, '#e9e9f3'); circle(x, y + 1, 8.5, '#23b5e0');
+    ctx.fillStyle = 'rgba(255,255,255,.45)'; ctx.beginPath(); ctx.moveTo(x, y + 1); ctx.arc(x, y + 1, 8.5, -Math.PI / 2, -Math.PI / 2 + (T % 6) / 6 * Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.lineCap = 'round'; const a = -Math.PI / 2 + (T % 6) / 6 * Math.PI * 2; ctx.beginPath(); ctx.moveTo(x, y + 1); ctx.lineTo(x + Math.cos(a) * 6, y + 1 + Math.sin(a) * 6); ctx.stroke();
+  } else if (id === 'daily') drawFlame(x, y + 1, .85, T);
+  else if (id === 'tasks') {
+    ctx.fillStyle = '#c98a4b'; rr(x - 9, y - 11, 18, 23, 3); ctx.fill(); ctx.fillStyle = '#fff'; rr(x - 6.5, y - 7, 13, 16, 1.5); ctx.fill();
+    ctx.fillStyle = '#8d82b3'; rr(x - 4, y - 13, 8, 5, 2); ctx.fill();
+    for (let i = 0; i < 3; i++) { circle(x - 3.5, y - 3 + i * 4.5, 1.4, i < 2 ? '#35d07f' : '#c9c2dd'); ctx.fillStyle = '#b5add0'; ctx.fillRect(x - .5, y - 3.8 + i * 4.5, 5.5, 1.6); }
+  } else if (id === 'hq') {
+    ctx.fillStyle = '#ffd23f'; rr(x - 9, y - 11, 11, 23, 2); ctx.fill(); ctx.fillStyle = '#ff8a3d'; rr(x + 2, y - 3, 8, 15, 2); ctx.fill();
+    ctx.fillStyle = '#5a3f00'; for (let r = 0; r < 4; r++) for (let c = 0; c < 2; c++) ctx.fillRect(x - 6.5 + c * 4, y - 8 + r * 4.6, 2.2, 2.6);
+    ctx.fillStyle = '#7a3410'; for (let r = 0; r < 2; r++) ctx.fillRect(x + 5, y + 1 + r * 4.6, 2.2, 2.6);
+  } else {
+    ctx.strokeStyle = '#ffb3e2'; ctx.lineWidth = 2.4; ctx.beginPath(); ctx.arc(x, y - 5, 5, Math.PI, 0); ctx.stroke();
+    ctx.fillStyle = '#ff6fcf'; rr(x - 10, y - 5, 20, 17, 4); ctx.fill(); starShape(x, y + 4, 5.5, '#fff');
+  }
 }
 
 function homeTap(x, y) {
   for (const r of HOME.rects) if (x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h) {
-    if (r.y < MAP_BOT && r.y > MAP_TOP - 80 && r.h > 50 && r.w === r.h && (y < MAP_TOP || y > MAP_BOT)) continue; // node hidden under a bar
+    if (!r.ui && (y < MAP_TOP || y > MAP_BOT)) continue;   // map item hidden under a bar
     tone(660, .06, 'triangle', .08); r.fn(); return;
   }
 }
@@ -2058,10 +2789,10 @@ function tap(x, y) {
     for (const r of S.panel.rects || []) if (x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h) { tone(660, .08, 'triangle', .1); r.fn(); return; }
     return;
   }
-  if (y < 46 && x >= 266 && x <= 330) { openShop(); return; }
+  if (!S.rush && y < 46 && x >= 266 && x <= 330) { openShop(); return; }
   if (y < 46 && x > W - 48) { openPause(); return; }
   if (y < 46 && x > W - 90 && x < W - 50) { askHome(); return; }
-  for (let i = 0; i < 3; i++) if (Math.hypot(x - boostX(i), y - (BOOST_Y - 6)) < 34) { useBooster(i); return; }
+  if (!S.rush) for (let i = 0; i < 3; i++) if (Math.hypot(x - boostX(i), y - (BOOST_Y - 6)) < 34) { useBooster(i); return; }
   if (S.losing || S.over || S.won) return;
   const c = Math.floor((x - S.gx) / S.cell), r = Math.floor((y - S.gy) / S.cell);
   if (r < 0 || c < 0 || r >= S.rows || c >= S.cols) { if (S.mode) S.mode = null; return; }
@@ -2120,7 +2851,14 @@ addEventListener('keydown', e => {
   if (e.key === 'Escape') { if (!S.panel) openPause(); else if (S.panel.pause && !S.panel.shop) S.panel = null; }
 });
 
+// ---------- Installable app ----------
+let installEvt = null;
+addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; });
+if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+
 // ---------- Boot ----------
+let bootLost = 0;
+if (store.get('qt_risk') === '1' && meta.hot > 0) bootLost = breakStreak();   // tab was closed mid-shift
 startLevel(meta.level);
 homeCenterOn(meta.level);
 if (meta.level === 1 && !meta.best) {
@@ -2129,11 +2867,12 @@ if (meta.level === 1 && !meta.best) {
     sub: "It's 5 PM. Tap cubicles to release the workers. Get each one on their color's shuttle. Wrong color? They wait in the break room, and it's tiny.",
     btns: [{ label: 'Clock in ▶', fn: () => playLevel(1), primary: true }],
   });
-}
+} else if (bootLost) streakLostText(bootLost);
+else maybePayday();
 function frame(dt) {
   update(dt);
   const fill = mode === 'game' && !S.panel ? S.bench.filter(Boolean).length / S.bench.length : 0;
-  MUSIC.tense += ((fill >= .6 ? 1 : 0) - MUSIC.tense) * Math.min(1, dt * 2);
+  MUSIC.tense += ((fill >= .6 || (mode === 'game' && S.rush && S.rush.on && S.rush.time < 15) ? 1 : 0) - MUSIC.tense) * Math.min(1, dt * 2);
   try { musicTick(); } catch (e) {}
   if (mode === 'home') { homeUpdate(dt); drawHomeFrame(); } else draw();
 }
@@ -2145,7 +2884,28 @@ function loop(now) {
 }
 requestAnimationFrame(loop);
 
-window.__qt = { get S() { return S; }, get mode() { return mode; }, HOME, tap, homeTap, playLevel, goHome, startLevel, sim, genLevel, meta, useBooster,
+// Used by tools/icons.js to draw the app icon and link preview from the game's own art.
+function drawAppIcon(size, safe) {
+  cv.width = cv.height = size; cv.style.width = cv.style.height = size + 'px'; const k = size / 100;
+  ctx.setTransform(k, 0, 0, k, 0, 0);
+  const g = ctx.createLinearGradient(0, 0, 0, 100); g.addColorStop(0, '#3a2c78'); g.addColorStop(.55, '#d8628a'); g.addColorStop(1, '#ffb070'); ctx.fillStyle = g; ctx.fillRect(0, 0, 100, 100);
+  circle(50, 52, 33, 'rgba(255,240,180,.35)'); circle(50, 52, 27, '#fff1b8');
+  ctx.fillStyle = '#36275a'; [[2, 20, 26], [19, 13, 38], [70, 14, 34], [83, 18, 22]].forEach(([x, w, h]) => ctx.fillRect(x, 78 - h, w, h));
+  ctx.fillStyle = '#29223d'; ctx.fillRect(0, 77, 100, 23); ctx.fillStyle = 'rgba(255,230,150,.6)'; for (let x = 4; x < 100; x += 20) ctx.fillRect(x, 89, 11, 2.2);
+  const s = safe ? .37 : .46, w = 170 * s;
+  drawBus({ x: 50 - w / 2, s, color: 0, route: 5, state: 'q', bob: 0, wheel: .4, assigned: 3, seats: [0, 1, 2].map(i => ({ skin: SKIN[i], hair: HAIR[i + 1], color: 0 })) }, 80, 'classic');
+}
+function drawShareCard() {
+  cv.width = 1200; cv.height = 630; cv.style.width = '1200px'; cv.style.height = '630px'; ctx.setTransform(1, 0, 0, 1, 0, 0);
+  const g = ctx.createLinearGradient(0, 0, 0, 480); g.addColorStop(0, '#3a2c78'); g.addColorStop(.6, '#d8628a'); g.addColorStop(1, '#ffb070'); ctx.fillStyle = g; ctx.fillRect(0, 0, 1200, 630);
+  circle(900, 390, 130, '#fff1b8'); ctx.fillStyle = '#36275a';
+  const r = mulberry32(4); for (let x = -10; x < 1210;) { const w = 60 + r() * 80, h = 90 + r() * 210; ctx.fillStyle = '#36275a'; ctx.fillRect(x, 480 - h, w, h); ctx.fillStyle = 'rgba(255,214,120,.75)'; for (let y = 480 - h + 16; y < 462; y += 26) for (let q = x + 12; q < x + w - 14; q += 22) if (r() < .45) ctx.fillRect(q, y, 9, 13); x += w + 6; }
+  ctx.fillStyle = '#29223d'; ctx.fillRect(0, 478, 1200, 152); ctx.fillStyle = 'rgba(255,230,150,.5)'; for (let x = 20; x < 1200; x += 110) ctx.fillRect(x, 588, 60, 7);
+  [[90, 0], [470, 1], [850, 3]].forEach(([x, c]) => { ctx.save(); ctx.translate(x, 0); drawBus({ x: 0, s: 1.55, color: c, route: 5 + c * 7, state: 'q', bob: c, wheel: c, assigned: 3, seats: [0, 1, 2].map(i => ({ skin: SKIN[(i + c) % 5], hair: HAIR[(i * 2 + c) % 7], color: c })) }, 535, 'classic'); ctx.restore(); });
+  otxt('QUITTING TIME', 600, 130, 118, '#fff', '#1f1636', 22); otxt("It's 5 PM. Get everyone home.", 600, 232, 48, '#ffd23f', '#1f1636', 12);
+}
+
+window.__qt = { get S() { return S; }, get mode() { return mode; }, HOME, tap, homeTap, playLevel, goHome, startLevel, sim, genLevel, meta, useBooster, openPayday, openHQ, openHotInfo, claimPay, buildHQ, HQ, saveCode, readSaveCode, openSettings, drawAppIcon, drawShareCard,
   step(sec) { for (let i = 0; i < sec * 60; i++) { update(1 / 60); if (mode === 'home') homeUpdate(1 / 60); } if (mode === 'home') drawHomeFrame(); else draw(); } };
 </script>
 </body>
