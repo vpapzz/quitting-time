@@ -7,6 +7,8 @@ Play it in any browser: open `index.html`, or visit the GitHub Pages link for th
 - Endless shifts that get steadily harder: carpools, fed-up teams on a countdown, locked meetings, hidden shuttles
 - Rush Hour: 60 seconds, an office that never empties, and bronze, silver and gold to chase
 - Performance Reviews every 10th shift, plus a Daily Shift with a streak
+- A cutaway office tower to climb: every floor is a different room, each rank has its own color, and an elevator carries you up as you win
+- Stuck on a shift? After 3 losses HR sends an extra couch until you clear it
 - Undo, Coffee and +Couch boosters
 - Hot Streak: clear new shifts in a row for free starting perks
 - Payday: a 7-day login calendar with a big Day 7
